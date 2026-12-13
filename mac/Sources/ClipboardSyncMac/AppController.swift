@@ -323,12 +323,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        guard !BetaLicense.isExpired else {
-            statusText = AppText.text("status.betaExpired")
-            presentBetaExpiredAlert()
-            return
-        }
-
         clipboard.start()
         registerLocalScreen()
         NotificationCenter.default.addObserver(
@@ -350,20 +344,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return }
                 self.settingsWindowController.show(config: self.config, firstRun: true)
             }
-        }
-    }
-
-    private func presentBetaExpiredAlert() {
-        let alert = NSAlert()
-        alert.messageText = AppText.text("beta.expiredTitle")
-        alert.informativeText = AppText.text("beta.expiredMessage")
-        alert.addButton(withTitle: AppText.text("menu.checkForUpdates"))
-        alert.addButton(withTitle: AppText.text("menu.quit"))
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn {
-            updateController.checkForUpdates()
-        } else {
-            NSApp.terminate(nil)
         }
     }
 

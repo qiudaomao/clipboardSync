@@ -244,24 +244,15 @@ internal sealed class TrayAppContext : ApplicationContext
         }
         UpdateMenu();
 
-        if (BetaLicense.IsExpired)
+        clipboardMonitor.Start();
+        RegisterLocalScreen();
+        inputCoordinator.Start();
+        UpdateInputCoordinator();
+        RestartTransport();
+        presenceTimer.Start();
+        if (initialSetupPending)
         {
-            status = AppText.Text("status.betaExpired");
-            UpdateMenu();
-            ShowBetaExpiredPrompt();
-        }
-        else
-        {
-            clipboardMonitor.Start();
-            RegisterLocalScreen();
-            inputCoordinator.Start();
-            UpdateInputCoordinator();
-            RestartTransport();
-            presenceTimer.Start();
-            if (initialSetupPending)
-            {
-                Application.Idle += ShowInitialSetupWhenIdle;
-            }
+            Application.Idle += ShowInitialSetupWhenIdle;
         }
     }
 
@@ -302,26 +293,6 @@ internal sealed class TrayAppContext : ApplicationContext
         }
 
         base.Dispose(disposing);
-    }
-
-    private void ShowBetaExpiredPrompt()
-    {
-        var message = $"{AppText.Text("beta.expiredMessage")}{Environment.NewLine}{Environment.NewLine}{AppText.Text("beta.checkNowQuestion")}";
-        var result = MessageBox.Show(
-            message,
-            AppText.Text("beta.expiredTitle"),
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Information);
-        if (result == DialogResult.Yes)
-        {
-            updateController.CheckForUpdates();
-        }
-        else
-        {
-            // Called from the constructor, before Application.Run's message loop has started -
-            // Application.Exit() would have nothing to signal yet, so terminate the process directly.
-            Environment.Exit(0);
-        }
     }
 
     private void PruneStaleDevices()
