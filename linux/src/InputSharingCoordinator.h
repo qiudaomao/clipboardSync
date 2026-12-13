@@ -121,6 +121,7 @@ private:
     QHash<QString, QString> deviceNames_;
     QString status_;
     QString autoInputMonitorFailure_;
+    QString injectionFailure_;
     QElapsedTimer lastAutoControlActivityAt_;
 
     QTimer pollTimer_;

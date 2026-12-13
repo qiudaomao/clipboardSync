@@ -19,7 +19,7 @@ selection without extending a timed deadline.
 
 Dependencies: CMake 3.24+, Qt 6.7+ (`Core`, `DBus`, `Gui`, `Widgets`, `Network`,
 and `WebSockets`), OpenSSL 3, X11 client libraries (`libX11`, `libXi`, `libXtst`,
-`libXfixes`), `wayland-client` plus `wayland-scanner`, `libxkbcommon`, `libei`,
+`libXfixes`, `libXrandr`), `wayland-client` plus `wayland-scanner`, `libxkbcommon`, `libei`,
 and a C++20 compiler.
 
 ```sh
@@ -92,12 +92,16 @@ device, events are injected with XTest. `Receive Key Mapping` in Settings
 remaps modifier keys on the receiving side, and `Reverse mouse vertical
 scroll` flips injected wheel direction.
 
-On Wayland sessions a separate backend injects remote input through the
-wlroots virtual-input protocols (`zwlr_virtual_pointer_v1` and
-`zwp_virtual_keyboard_v1`), which Hyprland, Sway, and other wlroots-based
-compositors implement. The virtual keyboard carries its own fixed us keymap,
-so the position-based canonical key names resolve the same way on every
-receiver.
+On Wayland sessions remote input injection prefers the wlroots virtual-input
+protocols (`zwlr_virtual_pointer_v1` and `zwp_virtual_keyboard_v1`, used by
+Hyprland, Sway, and other wlroots-based compositors) and otherwise uses the XDG
+Desktop Portal `RemoteDesktop` v2 interface with `ConnectToEIS` (`libei` sender
+mode, used by KDE Plasma 6 / KWin, GNOME / Mutter, and other portal-capable
+compositors). The portal backend persists its `restore_token` after the initial
+permission prompt and tracks the compositor's live `ei_region` geometry across
+display scaling and resolution changes. On wlroots compositors the virtual
+keyboard carries its own fixed us keymap, so the position-based canonical key
+names resolve the same way on every receiver.
 
 Controlling other devices from Wayland uses `hyprland_input_capture_v1`
 (Hyprland only): the app arms compositor pointer barriers on the shared-layout
@@ -138,10 +142,11 @@ available, and `Input backend: X11 XTest` when it is not. Native
 
 - On Wayland, controlling other devices and Auto-control monitoring are
   Hyprland-specific (`hyprland_input_capture_v1` and the Hyprland IPC
-  socket). On other wlroots compositors this device can only be controlled;
-  on compositors without the wlroots virtual-input protocols (e.g. GNOME)
-  input sharing is unavailable entirely. Every missing piece fails with an
-  explicit status message.
+  socket). On other wlroots compositors and on portal-capable desktops (KDE
+  Plasma 6, GNOME) this device can be controlled remotely; on compositors
+  offering neither wlroots virtual-input nor RemoteDesktop portal v2, input
+  sharing is unavailable. Every missing piece fails with an explicit status
+  message.
 - Inside the Flatpak sandbox the compositor hides the privileged
   virtual-input protocols; see “Wayland input sharing from the Flatpak”
   above for the opt-out. The Auto-control monitor additionally needs

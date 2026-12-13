@@ -1,5 +1,6 @@
 #include "LinuxCapabilities.h"
 
+#include "PortalInputBackend.h"
 #include "WaylandInputBackend.h"
 
 #include <QGuiApplication>
@@ -19,15 +20,18 @@ LinuxCapabilities LinuxCapabilities::detect()
     if (session == QStringLiteral("wayland") || platform.contains(QStringLiteral("wayland"))) {
         result.session = Session::Wayland;
         result.clipboardBackgroundMonitoring = false;
-        // Injection runs over the wlroots virtual pointer/keyboard protocols
-        // (Hyprland, Sway, ...); capture over hyprland_input_capture_v1 with
-        // events consumed via libei (Hyprland only).
-        result.inputInjection = WaylandInputBackend::available();
+        // Injection prefers the wlroots virtual pointer/keyboard protocols
+        // (Hyprland, Sway, ...) and falls back to XDG Desktop Portal
+        // RemoteDesktop v2 + libei (KDE Plasma 6, GNOME, ...). Capture runs
+        // over hyprland_input_capture_v1 + libei (Hyprland only).
+        const bool wlrInjection = WaylandInputBackend::available();
+        const bool portalInjection = !wlrInjection && PortalInputBackend::available();
+        result.inputInjection = wlrInjection || portalInjection;
         result.inputCapture = WaylandInputBackend::captureAvailable();
         result.limitations << QStringLiteral("Wayland may prevent reliable background clipboard observation");
         if (!result.inputInjection)
             result.limitations << QStringLiteral(
-                "Remote input injection is unavailable: the compositor offers no virtual pointer/keyboard protocols");
+                "Remote input injection is unavailable: the compositor offers neither virtual pointer/keyboard protocols nor RemoteDesktop portal v2");
         if (!result.inputCapture)
             result.limitations << QStringLiteral(
                 "This device cannot control other devices: the compositor offers no input-capture protocol");

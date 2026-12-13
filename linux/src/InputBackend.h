@@ -44,6 +44,11 @@ public:
     virtual QPointF cursorPos() const = 0;
     virtual void warpCursor(const QPointF &position) = 0;
 
+    // Lifecycle hint from the coordinator: true while this device may receive
+    // remote input. Backends that establish a portal/compositor session on
+    // demand use this to connect before the first remote event arrives.
+    virtual void setReceivingEnabled(bool /*enabled*/) {}
+
     // Grabs the local pointer and keyboard, hides the local cursor, and starts
     // streaming deltas relative to `anchor` (the events warp the hardware
     // cursor back to the anchor). Returns false when the platform refuses.
@@ -71,6 +76,7 @@ signals:
     void captureWheel(double deltaX, double deltaY);
     void captureKey(const QString &canonicalKey, bool down);
     void captureFailed(const QString &reason);
+    void injectionFailed(const QString &reason);
     void physicalInputActivity();
     void physicalInputMonitorFailed(const QString &reason);
 };

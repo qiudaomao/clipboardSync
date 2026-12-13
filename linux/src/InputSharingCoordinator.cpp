@@ -66,6 +66,11 @@ InputSharingCoordinator::InputSharingCoordinator(InputBackend *backend, ScreenLa
         if (activeScreenId_)
             endRemoteCapture(std::nullopt);
     });
+    connect(backend_, &InputBackend::injectionFailed, this, [this](const QString &reason) {
+        injectionFailure_ = reason;
+        qWarning().noquote() << "Remote input injection failed:" << reason;
+        updateStatus();
+    });
     connect(backend_, &InputBackend::physicalInputActivity,
         this, &InputSharingCoordinator::reportLocalPhysicalInput);
     connect(backend_, &InputBackend::physicalInputMonitorFailed, this, [this](const QString &reason) {
@@ -158,6 +163,8 @@ void InputSharingCoordinator::deactivate()
     if (backend_->usesEdgeTriggeredCapture())
         backend_->armCaptureEdges({});
     backend_->stopPhysicalInputMonitor();
+    backend_->setReceivingEnabled(false);
+    injectionFailure_.clear();
 }
 
 QString InputSharingCoordinator::effectiveControlDeviceId() const
@@ -241,14 +248,18 @@ void InputSharingCoordinator::updateInputState()
         receivingScreenId_.clear();
         pendingRemoteMouseMove_.reset();
         remoteMouseMoveTimer_.stop();
+        injectionFailure_.clear();
     }
+    backend_->setReceivingEnabled(canReceiveRemoteInput());
     updateStatus();
 }
 
 void InputSharingCoordinator::updateStatus()
 {
     QString status;
-    if (!autoInputMonitorFailure_.isEmpty())
+    if (!injectionFailure_.isEmpty())
+        status = QStringLiteral("Input sharing: remote control unavailable (%1)").arg(injectionFailure_);
+    else if (!autoInputMonitorFailure_.isEmpty())
         status = QStringLiteral("Input sharing: Auto control unavailable (%1)").arg(autoInputMonitorFailure_);
     else if (!settings_.enabled)
         status = QStringLiteral("Input sharing is off");

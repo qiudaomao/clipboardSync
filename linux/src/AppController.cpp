@@ -13,6 +13,7 @@
 #include "SyncTransport.h"
 #include "TunnelFrame.h"
 #include "UpdateController.h"
+#include "PortalInputBackend.h"
 #include "WaylandInputBackend.h"
 #include "X11InputBackend.h"
 
@@ -44,6 +45,7 @@
 #include <QNetworkInterface>
 #include <QPixmap>
 #include <QPushButton>
+#include <QScreen>
 #include <QFile>
 #include <QSaveFile>
 #include <QSignalBlocker>
@@ -74,12 +76,27 @@ AppController::AppController(QObject *parent)
       portForward_(new PortForwardCoordinator(this)), transport_(new SyncTransport(this)),
       updates_(new UpdateController(this)), sleepPrevention_(new SleepPreventionController(this))
 {
-    // On Wayland sessions XTest only reaches XWayland clients, never the
-    // compositor, so injection needs the wlroots virtual-input protocols
-    // (Hyprland, Sway, ...). X11 sessions keep the full XTest backend.
+    // On Wayland sessions XTest only reaches XWayland clients (or goes through
+    // a compositor-specific XWayland EIS bridge that can desync on scale
+    // changes), so prefer native Wayland injection: wlroots virtual-input
+    // protocols first (Hyprland, Sway, ...), then XDG Desktop Portal
+    // RemoteDesktop v2 + libei (KDE Plasma 6, GNOME, ...). X11 sessions keep
+    // the full XTest backend.
     if (capabilities_.session == LinuxCapabilities::Session::Wayland && WaylandInputBackend::available()) {
         qInfo() << "Input backend: Wayland virtual pointer/keyboard";
         inputBackend_ = new WaylandInputBackend(this);
+    } else if (capabilities_.session == LinuxCapabilities::Session::Wayland && PortalInputBackend::available()) {
+        qInfo() << "Input backend: Wayland RemoteDesktop portal (libei)";
+        auto *portal = new PortalInputBackend(config_.portalRestoreToken, this);
+        connect(portal, &PortalInputBackend::restoreTokenChanged, this, [this](const QString &token) {
+            config_.portalRestoreToken = token;
+            try {
+                config_.save();
+            } catch (const std::exception &error) {
+                qWarning("Failed to save RemoteDesktop portal restore token: %s", error.what());
+            }
+        });
+        inputBackend_ = portal;
     } else {
         qInfo() << "Input backend: X11 XTest";
         inputBackend_ = new X11InputBackend(this);
@@ -186,6 +203,18 @@ void AppController::start()
         this, &AppController::handleLocalPhysicalMouseActivity);
     connect(qApp, &QCoreApplication::aboutToQuit, input_, &InputSharingCoordinator::deactivate);
     layoutStore_.merge(config_.deviceId, inputBackend_->screens());
+    screenChangeTimer_.setSingleShot(true);
+    screenChangeTimer_.setInterval(200);
+    connect(&screenChangeTimer_, &QTimer::timeout, this, &AppController::announcePresence);
+    for (QScreen *screen : QGuiApplication::screens())
+        watchScreen(screen);
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen *screen) {
+        watchScreen(screen);
+        scheduleScreenChangeSync();
+    });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen *) {
+        scheduleScreenChangeSync();
+    });
     cursorReportTimer_.setInterval(CursorReportIntervalMs);
     connect(&cursorReportTimer_, &QTimer::timeout, this, &AppController::reportLocalCursor);
     updateInputCoordinator();
@@ -758,9 +787,10 @@ void AppController::handleBulkFrame(const QByteArray &frame)
 
 void AppController::announcePresence()
 {
-    // Keep our own screens registered (covers monitor hot-plug) before the
-    // hello advertises them.
+    // Keep our own screens registered (covers monitor hot-plug and scale changes)
+    // before the hello advertises them.
     if (layoutStore_.merge(config_.deviceId, inputBackend_->screens())) {
+        qInfo() << "Local screen geometry changed; refreshing layout and announcing";
         refreshLayoutDialog();
         updateInputCoordinator();
         if (config_.mode == AppConfig::Mode::Server)
@@ -768,6 +798,23 @@ void AppController::announcePresence()
     }
     sendInputHello();
     if (config_.mode == AppConfig::Mode::Server) publishPortForwards();
+}
+
+void AppController::watchScreen(QScreen *screen)
+{
+    if (!screen)
+        return;
+    connect(screen, &QScreen::geometryChanged, this, [this](const QRect &) {
+        scheduleScreenChangeSync();
+    });
+    connect(screen, &QScreen::logicalDotsPerInchChanged, this, [this](qreal) {
+        scheduleScreenChangeSync();
+    });
+}
+
+void AppController::scheduleScreenChangeSync()
+{
+    screenChangeTimer_.start();
 }
 
 void AppController::showPortForward()

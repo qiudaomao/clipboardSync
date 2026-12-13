@@ -22,6 +22,14 @@ public:
 
     static bool available();
 
+    // Maps a normalized [0, 1] point on `targetLogicalRect` into X11 root-window
+    // pixel coordinates. When XRandR monitor rectangles are available they are
+    // used directly (exact on both native X11 and XWayland regardless of Qt's
+    // Wayland integer devicePixelRatio); otherwise `fallbackScale` is applied.
+    static QPoint resolveInjectPosition(const QRectF &targetLogicalRect,
+        const QList<QRectF> &logicalScreens, const QList<QRectF> &x11Monitors,
+        double fallbackScale, double normalizedX, double normalizedY);
+
     QList<ScreenMetrics> screens() const override;
     QRectF screenRect(int index) const override;
     QPointF cursorPos() const override;
@@ -40,11 +48,12 @@ public:
 
 private:
     X11Display *injectDisplay();
+    QList<QRectF> x11Monitors(X11Display *display) const;
     void captureLoop(double anchorX, double anchorY);
     void physicalInputLoop(X11Display *display, int xiOpcode);
     bool isPhysicalMouseDevice(X11Display *display, int sourceId) const;
     void closePhysicalInputStopPipe();
-    double devicePixelRatio() const;
+    double x11ScaleFactor() const;
 
     X11Display *injectDisplay_ = nullptr;
     std::thread captureThread_;

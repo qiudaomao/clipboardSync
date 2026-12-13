@@ -10,7 +10,7 @@ set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 6.7 REQUIRED COMPONENTS Core DBus Gui Widgets Network WebSockets)
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
-find_package(X11 REQUIRED COMPONENTS Xi Xtst Xfixes)
+find_package(X11 REQUIRED COMPONENTS Xi Xtst Xfixes Xrandr)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
@@ -72,6 +72,8 @@ add_executable(clipboard-sync
     src/TunnelFrame.h
     src/UpdateController.cpp
     src/UpdateController.h
+    src/PortalInputBackend.cpp
+    src/PortalInputBackend.h
     src/WaylandInputBackend.cpp
     src/WaylandInputBackend.h
     src/X11InputBackend.cpp
@@ -89,7 +91,7 @@ target_compile_definitions(clipboard-sync PRIVATE
 target_link_libraries(clipboard-sync PRIVATE
     Qt6::Core Qt6::DBus Qt6::Gui Qt6::Widgets Qt6::Network Qt6::WebSockets
     OpenSSL::Crypto
-    X11::X11 X11::Xi X11::Xtst X11::Xfixes
+    X11::X11 X11::Xi X11::Xtst X11::Xfixes X11::Xrandr
     PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON PkgConfig::LIBEI
 )
 
@@ -176,8 +178,16 @@ add_executable(input-sharing-tests
     src/InputSharingCoordinator.cpp
     src/InputSharingCoordinator.h
     src/InputBackend.h
+    src/PortalInputBackend.cpp
+    src/PortalInputBackend.h
+    src/X11InputBackend.cpp
+    src/X11InputBackend.h
 )
-target_link_libraries(input-sharing-tests PRIVATE Qt6::Core Qt6::Gui)
+target_link_libraries(input-sharing-tests PRIVATE
+    Qt6::Core Qt6::DBus Qt6::Gui
+    X11::X11 X11::Xi X11::Xtst X11::Xfixes X11::Xrandr
+    PkgConfig::LIBEI
+)
 target_include_directories(input-sharing-tests PRIVATE src)
 add_test(NAME input-sharing-tests COMMAND input-sharing-tests)
 set_tests_properties(input-sharing-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

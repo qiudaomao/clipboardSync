@@ -1,6 +1,8 @@
 #include "InputBackend.h"
 #include "InputModels.h"
 #include "InputSharingCoordinator.h"
+#include "PortalInputBackend.h"
+#include "X11InputBackend.h"
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
@@ -29,6 +31,7 @@ public:
     QPointF cursor{960, 540};
     bool captureActive = false;
     bool physicalInputMonitoring = false;
+    bool receivingEnabled = false;
     QList<QPointF> warps;
     QList<InjectedEvent> injected;
 
@@ -42,6 +45,7 @@ public:
     }
     QPointF cursorPos() const override { return cursor; }
     void warpCursor(const QPointF &position) override { warps.append(position); }
+    void setReceivingEnabled(bool enabled) override { receivingEnabled = enabled; }
     bool startCapture(const QPointF &) override { captureActive = true; return true; }
     void stopCapture() override { captureActive = false; }
     bool startPhysicalInputMonitor() override { physicalInputMonitoring = true; return true; }
@@ -66,6 +70,7 @@ public:
     void fakeMotion(double deltaX, double deltaY) { emit captureMotion(deltaX, deltaY); }
     void fakeKey(const QString &key, bool down) { emit captureKey(key, down); }
     void fakePhysicalInput() { emit physicalInputActivity(); }
+    void fakeInjectionFailed(const QString &reason) { emit injectionFailed(reason); }
 };
 
 void require(bool condition, const char *what)
@@ -314,6 +319,81 @@ void testAutoControlObservesOnlyMouseBackendActivity()
         "manual control selection disables Auto mouse observation");
 }
 
+void testCoordinateMappingAcrossScalingAndDpi()
+{
+    // X11/XWayland at 135% fractional scaling: Qt Wayland reports 1422x800 with
+    // integer wl_output scale 2.0, while XRandR reports 1422x800. XRandR must
+    // win so the right half is not doubled/clamped.
+    const QRectF scaledLogical(0, 0, 1422, 800);
+    const QList<QRectF> scaledScreens{scaledLogical};
+    const QList<QRectF> scaledX11{QRectF(0, 0, 1422, 800)};
+    require(X11InputBackend::resolveInjectPosition(scaledLogical, scaledScreens, scaledX11, 2.0, 0.0, 0.0)
+            == QPoint(0, 0),
+        "135% XWayland top-left maps to (0, 0)");
+    require(X11InputBackend::resolveInjectPosition(scaledLogical, scaledScreens, scaledX11, 2.0, 0.5, 0.5)
+            == QPoint(711, 400),
+        "135% XWayland center maps to (711, 400)");
+    require(X11InputBackend::resolveInjectPosition(scaledLogical, scaledScreens, scaledX11, 2.0, 1.0, 1.0)
+            == QPoint(1421, 799),
+        "135% XWayland bottom-right maps to (1421, 799) without DPR overshoot");
+
+    // Native X11 at 200% scaling (logical 1920x1080, physical XRandR 3840x2160).
+    const QRectF hidpiLogical(0, 0, 1920, 1080);
+    const QList<QRectF> hidpiScreens{hidpiLogical};
+    const QList<QRectF> hidpiX11{QRectF(0, 0, 3840, 2160)};
+    require(X11InputBackend::resolveInjectPosition(hidpiLogical, hidpiScreens, hidpiX11, 1.0, 1.0, 1.0)
+            == QPoint(3839, 2159),
+        "native X11 HiDPI maps directly onto XRandR physical pixels");
+
+    // Multi-monitor XRandR matching selects the second monitor's exact offset.
+    const QList<QRectF> multiLogical{QRectF(0, 0, 1920, 1080), QRectF(1920, 0, 1440, 900)};
+    const QList<QRectF> multiX11{QRectF(0, 0, 1920, 1080), QRectF(1920, 0, 2880, 1800)};
+    require(X11InputBackend::resolveInjectPosition(multiLogical.at(1), multiLogical, multiX11, 1.0, 1.0, 0.5)
+            == QPoint(1920 + 2879, 900),
+        "multi-monitor X11 maps to the matching XRandR monitor");
+
+    // Portal RemoteDesktop EIS regions: even if Qt reports 1422x800 while KWin
+    // reports 1423x800, coordinates land strictly inside the EIS region.
+    const QList<QRectF> kwinRegion135{QRectF(0, 0, 1423, 800)};
+    const QPointF edge135 = PortalInputBackend::resolveAbsolutePosition(
+        scaledLogical, scaledScreens, kwinRegion135, 1.0, 1.0);
+    require(edge135 == QPointF(1422.0, 799.0),
+        "Portal EIS 135% right/bottom edge stays strictly inside KWin region");
+
+    // After switching 135% -> 100%, KWin publishes a 1920x1080 EIS region.
+    const QRectF fullLogical(0, 0, 1920, 1080);
+    const QList<QRectF> fullScreens{fullLogical};
+    const QList<QRectF> kwinRegion100{QRectF(0, 0, 1920, 1080)};
+    const QPointF edge100 = PortalInputBackend::resolveAbsolutePosition(
+        fullLogical, fullScreens, kwinRegion100, 1.0, 0.5);
+    require(edge100 == QPointF(1919.0, 539.5),
+        "Portal EIS 100% right edge reaches 1919");
+}
+
+void testReceivingLifecycleAndInjectionFailure()
+{
+    QTemporaryDir directory;
+    ScreenLayoutStore store(directory.filePath(QStringLiteral("layout.json")));
+    store.merge(QStringLiteral("me"), {{1920, 1080, 1, 0, 0}});
+    FakeBackend backend;
+    InputSharingCoordinator coordinator(&backend, &store);
+    coordinator.configure(QStringLiteral("me"));
+
+    InputSharingCoordinator::Settings settings;
+    settings.enabled = true;
+    settings.controlDeviceId = QStringLiteral("controller");
+    coordinator.update(settings, QStringLiteral("client"), 1,
+        {{QStringLiteral("controller"), true}}, {{QStringLiteral("controller"), QStringLiteral("Controller")}});
+    require(backend.receivingEnabled, "receiving lifecycle enables backend when another peer is controller");
+
+    backend.fakeInjectionFailed(QStringLiteral("permission denied"));
+    require(coordinator.statusText().contains(QStringLiteral("permission denied")),
+        "injection failure is surfaced in coordinator status");
+
+    coordinator.deactivate();
+    require(!backend.receivingEnabled, "deactivate disables backend receiving lifecycle");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -324,6 +404,8 @@ int main(int argc, char **argv)
     testReceiverInjection();
     testControllerEdgeCrossing();
     testAutoControlObservesOnlyMouseBackendActivity();
+    testCoordinateMappingAcrossScalingAndDpi();
+    testReceivingLifecycleAndInjectionFailure();
     qInfo("input-sharing-tests passed");
     return 0;
 }

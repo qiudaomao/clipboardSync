@@ -873,6 +873,8 @@ void WaylandInputBackend::injectButton(const QString &button, bool down)
         return;
     const quint32 code = button == QStringLiteral("right") ? BTN_RIGHT
         : button == QStringLiteral("middle")               ? BTN_MIDDLE
+        : button == QStringLiteral("back")                 ? BTN_SIDE
+        : button == QStringLiteral("forward")              ? BTN_EXTRA
                                                            : BTN_LEFT;
     zwlr_virtual_pointer_v1_button(pointer_, timestamp(), code,
         down ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);

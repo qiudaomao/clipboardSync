@@ -163,6 +163,7 @@ AppConfig AppConfig::load()
     config.controlDeviceId = settings.value(QStringLiteral("input/controlDeviceId")).toString().trimmed();
     config.controlDeviceAuto = settings.value(QStringLiteral("input/controlDeviceAuto"), false).toBool();
     config.reverseMouseVerticalScroll = settings.value(QStringLiteral("input/reverseMouseVerticalScroll"), false).toBool();
+    config.portalRestoreToken = settings.value(QStringLiteral("input/portalRestoreToken")).toString().trimmed();
     config.sleepPreventionDuration = sleepPreventionDurationFromStorageValue(
         settings.value(QStringLiteral("power/sleepPreventionDuration"), QStringLiteral("disabled")).toString());
     config.disableSleepPreventionBelow20PercentOnBattery = settings.value(
@@ -220,6 +221,10 @@ void AppConfig::save() const
     settings.setValue(QStringLiteral("input/controlDeviceId"), controlDeviceId);
     settings.setValue(QStringLiteral("input/controlDeviceAuto"), controlDeviceAuto);
     settings.setValue(QStringLiteral("input/reverseMouseVerticalScroll"), reverseMouseVerticalScroll);
+    if (!portalRestoreToken.isEmpty())
+        settings.setValue(QStringLiteral("input/portalRestoreToken"), portalRestoreToken);
+    else
+        settings.remove(QStringLiteral("input/portalRestoreToken"));
     settings.setValue(QStringLiteral("input/mapShift"), keyboardModifierMap.shift);
     settings.setValue(QStringLiteral("input/mapControl"), keyboardModifierMap.control);
     settings.setValue(QStringLiteral("input/mapAlt"), keyboardModifierMap.alt);

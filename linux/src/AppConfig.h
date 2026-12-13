@@ -78,6 +78,7 @@ struct AppConfig {
     // controlDeviceId remains the active, server-authoritative election.
     bool controlDeviceAuto = false;
     bool reverseMouseVerticalScroll = false;
+    QString portalRestoreToken;
     KeyboardModifierMap keyboardModifierMap;
     SleepPreventionDuration sleepPreventionDuration = SleepPreventionDuration::Disabled;
     QDateTime sleepPreventionUntil;

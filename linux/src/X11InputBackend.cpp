@@ -10,6 +10,7 @@
 #include <X11/extensions/XInput2.h>
 #include <X11/extensions/XTest.h>
 #include <X11/extensions/Xfixes.h>
+#include <X11/extensions/Xrandr.h>
 #include <X11/keysym.h>
 
 #include <sys/select.h>
@@ -126,10 +127,85 @@ X11Display *X11InputBackend::injectDisplay()
     return injectDisplay_;
 }
 
-double X11InputBackend::devicePixelRatio() const
+double X11InputBackend::x11ScaleFactor() const
 {
+    // On Wayland QPA (e.g. XWayland fallback), QScreen::devicePixelRatio() is
+    // the Wayland integer wl_output scale (e.g. 2.0 at 135% fractional scaling)
+    // and does NOT map logical QScreen geometry to X11 root coordinates.
+    if (QGuiApplication::platformName() != QStringLiteral("xcb"))
+        return 1.0;
     const QScreen *primary = QGuiApplication::primaryScreen();
     return primary ? primary->devicePixelRatio() : 1.0;
+}
+
+QList<QRectF> X11InputBackend::x11Monitors(X11Display *opaqueDisplay) const
+{
+    Display *display = reinterpret_cast<Display *>(opaqueDisplay);
+    QList<QRectF> result;
+    if (!display)
+        return result;
+    int eventBase = 0;
+    int errorBase = 0;
+    if (!XRRQueryExtension(display, &eventBase, &errorBase))
+        return result;
+    int count = 0;
+    XRRMonitorInfo *monitors = XRRGetMonitors(display, DefaultRootWindow(display), True, &count);
+    if (!monitors || count <= 0) {
+        if (monitors)
+            XRRFreeMonitors(monitors);
+        return result;
+    }
+    result.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        if (monitors[i].width > 0 && monitors[i].height > 0)
+            result.append(QRectF(monitors[i].x, monitors[i].y, monitors[i].width, monitors[i].height));
+    }
+    XRRFreeMonitors(monitors);
+    std::sort(result.begin(), result.end(), [](const QRectF &a, const QRectF &b) {
+        if (a.x() != b.x())
+            return a.x() < b.x();
+        return a.y() < b.y();
+    });
+    return result;
+}
+
+QPoint X11InputBackend::resolveInjectPosition(const QRectF &targetLogicalRect,
+    const QList<QRectF> &logicalScreens, const QList<QRectF> &x11Monitors,
+    double fallbackScale, double normalizedX, double normalizedY)
+{
+    const double clampedX = std::clamp(normalizedX, 0.0, 1.0);
+    const double clampedY = std::clamp(normalizedY, 0.0, 1.0);
+
+    QRectF x11Target;
+    if (!x11Monitors.isEmpty()) {
+        if (x11Monitors.size() == logicalScreens.size()) {
+            for (int i = 0; i < logicalScreens.size(); ++i) {
+                const QRectF &logical = logicalScreens.at(i);
+                if (std::abs(logical.x() - targetLogicalRect.x()) <= 1.0
+                    && std::abs(logical.y() - targetLogicalRect.y()) <= 1.0
+                    && std::abs(logical.width() - targetLogicalRect.width()) <= 1.0
+                    && std::abs(logical.height() - targetLogicalRect.height()) <= 1.0) {
+                    x11Target = x11Monitors.at(i);
+                    break;
+                }
+            }
+        } else if (x11Monitors.size() == 1) {
+            x11Target = x11Monitors.first();
+        }
+        if (!x11Target.isValid()) {
+            for (const QRectF &monitor : x11Monitors)
+                x11Target = x11Target.united(monitor);
+        }
+    }
+    if (!x11Target.isValid()) {
+        const double scale = fallbackScale > 0.0 ? fallbackScale : 1.0;
+        x11Target = QRectF(targetLogicalRect.x() * scale, targetLogicalRect.y() * scale,
+            targetLogicalRect.width() * scale, targetLogicalRect.height() * scale);
+    }
+
+    const int x = static_cast<int>(std::lround(x11Target.x() + clampedX * std::max(x11Target.width() - 1.0, 0.0)));
+    const int y = static_cast<int>(std::lround(x11Target.y() + clampedY * std::max(x11Target.height() - 1.0, 0.0)));
+    return QPoint(x, y);
 }
 
 QList<ScreenMetrics> X11InputBackend::screens() const
@@ -169,7 +245,7 @@ bool X11InputBackend::startCapture(const QPointF &anchor)
         emit captureFailed(QStringLiteral("Could not create capture control pipe"));
         return false;
     }
-    const double ratio = devicePixelRatio();
+    const double ratio = x11ScaleFactor();
     captureRunning_.store(true);
     captureThread_ = std::thread(&X11InputBackend::captureLoop, this, anchor.x() * ratio, anchor.y() * ratio);
     return true;
@@ -394,7 +470,7 @@ void X11InputBackend::captureLoop(double anchorX, double anchorY)
     XWarpPointer(display, None, root, 0, 0, 0, 0, anchorPixelX, anchorPixelY);
     XFlush(display);
 
-    const double ratio = devicePixelRatio();
+    const double ratio = x11ScaleFactor();
     const int xFd = ConnectionNumber(display);
     const int stopFd = captureStopPipe_[0];
     while (captureRunning_.load()) {
@@ -464,12 +540,14 @@ void X11InputBackend::injectMove(const QRectF &screenRect, double normalizedX, d
     Display *display = injectDisplay();
     if (!display)
         return;
-    const double ratio = devicePixelRatio();
-    const double clampedX = std::clamp(normalizedX, 0.0, 1.0);
-    const double clampedY = std::clamp(normalizedY, 0.0, 1.0);
-    const int x = static_cast<int>(std::lround((screenRect.x() + clampedX * std::max(screenRect.width() - 1, 0.0)) * ratio));
-    const int y = static_cast<int>(std::lround((screenRect.y() + clampedY * std::max(screenRect.height() - 1, 0.0)) * ratio));
-    XTestFakeMotionEvent(display, -1, x, y, CurrentTime);
+    QList<QRectF> logicalScreens;
+    const QList<QScreen *> qtScreens = orderedScreens();
+    logicalScreens.reserve(qtScreens.size());
+    for (const QScreen *screen : qtScreens)
+        logicalScreens.append(screen->geometry());
+    const QPoint target = resolveInjectPosition(screenRect, logicalScreens,
+        x11Monitors(display), x11ScaleFactor(), normalizedX, normalizedY);
+    XTestFakeMotionEvent(display, -1, target.x(), target.y(), CurrentTime);
     XFlush(display);
 }
 
@@ -480,6 +558,8 @@ void X11InputBackend::injectButton(const QString &button, bool down)
         return;
     const unsigned int code = button == QStringLiteral("right") ? Button3
         : button == QStringLiteral("middle")                    ? Button2
+        : button == QStringLiteral("back")                      ? 8u
+        : button == QStringLiteral("forward")                   ? 9u
                                                                 : Button1;
     XTestFakeButtonEvent(display, code, down ? True : False, CurrentTime);
     XFlush(display);

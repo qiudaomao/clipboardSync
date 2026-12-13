@@ -18,6 +18,7 @@ class QAction;
 class QLabel;
 class QMainWindow;
 class QMenu;
+class QScreen;
 class QSystemTrayIcon;
 class ClipboardService;
 class FileTransferCoordinator;
@@ -66,6 +67,8 @@ private:
     void rebuildHistoryMenu();
     static QString historyTitle(const QJsonObject &message);
     void announcePresence();
+    void watchScreen(QScreen *screen);
+    void scheduleScreenChangeSync();
     void sendFilesFromClipboard();
     void showPortForward();
     /// Persists, restarts, and publishes a committed rule table, first asking about any remote
@@ -155,6 +158,7 @@ private:
     QHash<QString, PeerDevice> devices_;
     QSet<QString> layoutWatchers_;
     QTimer cursorReportTimer_;
+    QTimer screenChangeTimer_;
     QHash<QString, qint64> lastCursorReceivedAtMs_;
     int peerCount_ = 0;
     qint64 lastCursorBroadcastMs_ = 0;
