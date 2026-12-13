@@ -60,8 +60,22 @@ final class InputSharingCoordinator {
     private var didRequestAccessibility = false
     private var didRequestInputMonitoring = false
     private var localCursorHidden = false
+    private var cgCursorHidden = false
     private var didAllowBackgroundCursorHide = false
     private var localCursorDetached = false
+    private var cursorHideWindow: NSWindow?
+    private var cursorHideObservers: [NSObjectProtocol] = []
+    private weak var previousOwnKeyWindow: NSWindow?
+    private var previousFrontmostApplication: NSRunningApplication?
+    private static let transparentCursor: NSCursor = {
+        let size = NSSize(width: 1, height: 1)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor.clear.set()
+        NSRect(origin: .zero, size: size).fill()
+        image.unlockFocus()
+        return NSCursor(image: image, hotSpot: .zero)
+    }()
     private var lastAutoActivityAt = Date.distantPast
     private let autoActivityMinimumInterval: TimeInterval = 0.25
     private var hardwareInputMonitorUnavailable = false
@@ -86,6 +100,13 @@ final class InputSharingCoordinator {
     init(deviceId: String, layoutStore: ScreenLayoutStore) {
         self.deviceId = deviceId
         self.layoutStore = layoutStore
+    }
+
+    deinit {
+        for observer in cursorHideObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        cursorHideObservers.removeAll()
     }
 
     func start() {
@@ -1431,15 +1452,46 @@ final class InputSharingCoordinator {
     }
 
     /// Hides this machine's own cursor while the mouse is being relayed onto a peer's screen, so the
-    /// controller doesn't show a stray arrow parked at the screen edge. Balanced with
-    /// `showLocalCursor()` via `localCursorHidden` because the window server ref-counts hide/show.
+    /// controller doesn't show a stray arrow parked at the screen edge.
+    ///
+    /// On macOS 14/15/26+, `SetsCursorInBackground` + `CGDisplayHideCursor` alone is ignored for an
+    /// inactive `.accessory` app without a key window under the cursor. Placing a tiny, hit-testable
+    /// invisible borderless key window (`alpha = 0.01`, no shadow, `.screenSaver` level) directly
+    /// under the frozen cursor while activating our `.accessory` app (which does not take over the
+    /// Dock or menu bar) grants WindowServer cursor ownership so the 1x1 transparent cursor and
+    /// `CGDisplayHideCursor` take effect reliably; `showLocalCursor()` tears it down and restores
+    /// the previously frontmost application.
     private func hideLocalCursor() {
         guard !localCursorHidden else {
             return
         }
-        allowBackgroundCursorHideIfNeeded()
         localCursorHidden = true
-        CGDisplayHideCursor(CGMainDisplayID())
+
+        let myPid = ProcessInfo.processInfo.processIdentifier
+        if let frontmost = NSWorkspace.shared.frontmostApplication, frontmost.processIdentifier != myPid {
+            previousFrontmostApplication = frontmost
+            previousOwnKeyWindow = nil
+        } else {
+            previousFrontmostApplication = nil
+            previousOwnKeyWindow = NSApp.keyWindow
+        }
+
+        let window = ensureCursorHideWindow()
+        let cgLocation = currentCursorLocation()
+        let primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
+        let nsLocation = NSPoint(x: cgLocation.x, y: primaryHeight - cgLocation.y)
+        let coverSize: CGFloat = 64
+        window.setFrame(
+            NSRect(x: nsLocation.x - coverSize / 2, y: nsLocation.y - coverSize / 2, width: coverSize, height: coverSize),
+            display: true
+        )
+
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        if let contentView = window.contentView {
+            window.invalidateCursorRects(for: contentView)
+        }
+        applyHiddenCursor()
     }
 
     private func showLocalCursor() {
@@ -1447,7 +1499,78 @@ final class InputSharingCoordinator {
             return
         }
         localCursorHidden = false
-        CGDisplayShowCursor(CGMainDisplayID())
+        if cgCursorHidden {
+            cgCursorHidden = false
+            CGDisplayShowCursor(CGMainDisplayID())
+        }
+        NSCursor.arrow.set()
+        cursorHideWindow?.orderOut(nil)
+
+        let ownWindow = previousOwnKeyWindow
+        let frontmostApp = previousFrontmostApplication
+        previousOwnKeyWindow = nil
+        previousFrontmostApplication = nil
+
+        if let ownWindow, ownWindow.isVisible {
+            ownWindow.makeKeyAndOrderFront(nil)
+        } else if let frontmostApp, !frontmostApp.isTerminated {
+            frontmostApp.activate()
+        }
+    }
+
+    private func applyHiddenCursor() {
+        guard localCursorHidden else {
+            return
+        }
+        Self.transparentCursor.set()
+        allowBackgroundCursorHideIfNeeded()
+        if !cgCursorHidden {
+            cgCursorHidden = true
+            CGDisplayHideCursor(CGMainDisplayID())
+        }
+    }
+
+    private func ensureCursorHideWindow() -> NSWindow {
+        if let existing = cursorHideWindow {
+            return existing
+        }
+        let window = CursorHideWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 64, height: 64),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = NSColor(white: 0, alpha: 0.01)
+        window.hasShadow = false
+        window.ignoresMouseEvents = false
+        window.level = .screenSaver
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        window.isReleasedWhenClosed = false
+
+        let view = CursorHideView(frame: NSRect(x: 0, y: 0, width: 64, height: 64), hiddenCursor: Self.transparentCursor)
+        let trackingArea = NSTrackingArea(
+            rect: .zero,
+            options: [.cursorUpdate, .activeAlways, .inVisibleRect],
+            owner: view,
+            userInfo: nil
+        )
+        view.addTrackingArea(trackingArea)
+        window.contentView = view
+        cursorHideWindow = window
+
+        let center = NotificationCenter.default
+        cursorHideObservers.append(
+            center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+                self?.applyHiddenCursor()
+            }
+        )
+        cursorHideObservers.append(
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: NSApp, queue: .main) { [weak self] _ in
+                self?.applyHiddenCursor()
+            }
+        )
+        return window
     }
 
     /// While relaying input to a peer, freeze the local (hidden) cursor in place instead of
@@ -1757,4 +1880,31 @@ final class InputSharingCoordinator {
         }
         return result
     }()
+}
+
+private final class CursorHideWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+private final class CursorHideView: NSView {
+    private let hiddenCursor: NSCursor
+
+    init(frame: NSRect, hiddenCursor: NSCursor) {
+        self.hiddenCursor = hiddenCursor
+        super.init(frame: frame)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: hiddenCursor)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        hiddenCursor.set()
+    }
 }
