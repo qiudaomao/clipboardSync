@@ -12,8 +12,9 @@
 #include <cmath>
 
 namespace {
-const QColor PreventColor(0x2d, 0x7d, 0xd2);
-const QColor AllowColor(0xe3, 0xe3, 0xe6);
+const QColor PreventColor(0x25, 0x63, 0xeb);
+const QColor AllowColor(0xe2, 0xe6, 0xee);
+const QColor AllowColorDark(0x32, 0x38, 0x46);
 
 QString dayTitle(int day)
 {
@@ -176,11 +177,13 @@ void TimePlanGrid::paintEvent(QPaintEvent *)
             Qt::AlignRight | Qt::AlignVCenter, dayTitle(day));
 
         painter.setPen(Qt::NoPen);
+        const bool dark = palette().color(QPalette::Window).lightness() < 128;
+        const QColor allowFill = dark ? AllowColorDark : AllowColor;
         for (int hour = 0; hour < SleepTimePlan::HourCount; ++hour) {
-            const QRectF rect(DayLabelWidth + hour * columnWidth + 1, rowTop + 1,
-                std::max(1.0, columnWidth - 2), std::max(1.0, rowHeight - 2));
-            painter.setBrush(preview.isPrevented(day, hour) ? PreventColor : AllowColor);
-            painter.drawRoundedRect(rect, 3, 3);
+            const QRectF rect(DayLabelWidth + hour * columnWidth + 1.5, rowTop + 1.5,
+                std::max(2.0, columnWidth - 3.0), std::max(2.0, rowHeight - 3.0));
+            painter.setBrush(preview.isPrevented(day, hour) ? PreventColor : allowFill);
+            painter.drawRoundedRect(rect, 4, 4);
         }
     }
 }

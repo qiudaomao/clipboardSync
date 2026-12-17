@@ -6,6 +6,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPalette>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -14,8 +15,7 @@
 #include <optional>
 
 namespace {
-constexpr double CanvasMargin = 24.0;
-constexpr double HintBandHeight = 40.0;
+constexpr double CanvasMargin = 28.0;
 
 bool rectsOverlap(const QRectF &a, const QRectF &b)
 {
@@ -23,10 +23,6 @@ bool rectsOverlap(const QRectF &a, const QRectF &b)
     return a.intersects(b.adjusted(epsilon, epsilon, -epsilon, -epsilon));
 }
 
-// Candidate origins placing `rect` flush against one edge of `other`, only
-// offered along the axis where the two rects share more span, so a drag that's
-// clearly meant to go above/below doesn't snap back beside the other screen
-// just because that's marginally closer in raw distance.
 QList<QPointF> touchCandidates(const QRectF &rect, const QRectF &other)
 {
     const double horizontalOverlap = std::min(rect.bottom(), other.bottom()) - std::max(rect.top(), other.top());
@@ -41,29 +37,29 @@ QList<QPointF> touchCandidates(const QRectF &rect, const QRectF &other)
     }
     return candidates;
 }
-}
 
-ScreenLayoutDialog::ScreenLayoutDialog(QWidget *parent) : QDialog(parent)
+const QList<QColor> &devicePalette()
 {
-    setWindowTitle(QStringLiteral("Screen Layout"));
-    resize(640, 420);
-    setMinimumSize(420, 300);
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(8, 8, 8, 8);
-    layout->addStretch();
-    hint_ = new QLabel(QStringLiteral(
-        "Drag a machine's screens to match how they physically sit next to each other.\n"
-        "The cursor hops to the adjacent screen when it crosses a shared edge."));
-    hint_->setWordWrap(true);
-    hint_->setAlignment(Qt::AlignHCenter);
-    layout->addWidget(hint_);
+    static const QList<QColor> palette = {
+        QColor(0, 122, 255), QColor(52, 199, 89), QColor(255, 149, 0),
+        QColor(175, 82, 222), QColor(56, 189, 248), QColor(244, 63, 94),
+        QColor(234, 179, 8), QColor(239, 68, 68), QColor(99, 102, 241),
+        QColor(162, 132, 94)
+    };
+    return palette;
+}
 }
 
-void ScreenLayoutDialog::updateLayout(const QList<ScreenLayoutEntry> &entries, const QString &localDeviceId,
+ScreenLayoutCanvas::ScreenLayoutCanvas(QWidget *parent) : QWidget(parent)
+{
+    setMinimumSize(360, 260);
+    setMouseTracking(false);
+}
+
+void ScreenLayoutCanvas::updateLayout(const QList<ScreenLayoutEntry> &entries, const QString &localDeviceId,
     const QHash<QString, QString> &deviceNames, const QSet<QString> &onlineDeviceIds,
     const QHash<QString, bool> &deviceEnabled)
 {
-    // Never clobber an in-progress drag with a remote refresh.
     if (!draggingDeviceId_.isEmpty())
         return;
     entries_ = entries;
@@ -74,20 +70,63 @@ void ScreenLayoutDialog::updateLayout(const QList<ScreenLayoutEntry> &entries, c
     update();
 }
 
-void ScreenLayoutDialog::setLocalCursor(const QString &screenId, double normalizedX, double normalizedY)
+void ScreenLayoutCanvas::setLocalCursor(const QString &screenId, double normalizedX, double normalizedY)
 {
     localCursor_ = CursorDot{screenId, normalizedX, normalizedY};
     update();
 }
 
-void ScreenLayoutDialog::updateRemoteCursor(const QString &deviceId, const QString &screenId,
+void ScreenLayoutCanvas::updateRemoteCursor(const QString &deviceId, const QString &screenId,
     double normalizedX, double normalizedY)
 {
     remoteCursors_.insert(deviceId, CursorDot{screenId, normalizedX, normalizedY});
     update();
 }
 
-QRectF ScreenLayoutDialog::canvasBounds() const
+void ScreenLayoutCanvas::autoArrange()
+{
+    QStringList deviceIds;
+    for (const auto &entry : entries_) {
+        if (!deviceIds.contains(entry.deviceId))
+            deviceIds.append(entry.deviceId);
+    }
+    std::sort(deviceIds.begin(), deviceIds.end(), [this](const QString &a, const QString &b) {
+        if (a == localDeviceId_) return true;
+        if (b == localDeviceId_) return false;
+        return deviceNames_.value(a, a).compare(deviceNames_.value(b, b), Qt::CaseInsensitive) < 0;
+    });
+
+    double nextX = 0.0;
+    for (const QString &deviceId : deviceIds) {
+        double minX = std::numeric_limits<double>::max();
+        double minY = std::numeric_limits<double>::max();
+        double maxX = std::numeric_limits<double>::lowest();
+        bool found = false;
+        for (const auto &entry : entries_) {
+            if (entry.deviceId != deviceId)
+                continue;
+            found = true;
+            minX = std::min(minX, entry.x);
+            minY = std::min(minY, entry.y);
+            maxX = std::max(maxX, entry.x + entry.width);
+        }
+        if (!found)
+            continue;
+        for (auto &entry : entries_) {
+            if (entry.deviceId != deviceId)
+                continue;
+            entry.x = nextX + (entry.x - minX);
+            entry.y -= minY;
+        }
+        nextX += (maxX - minX);
+    }
+
+    update();
+    if (!entries_.isEmpty())
+        emit layoutChanged(entries_);
+}
+
+QRectF ScreenLayoutCanvas::canvasBounds() const
 {
     QRectF bounds;
     for (const auto &entry : entries_)
@@ -95,23 +134,23 @@ QRectF ScreenLayoutDialog::canvasBounds() const
     return bounds.isNull() ? QRectF(0, 0, 1, 1) : bounds;
 }
 
-double ScreenLayoutDialog::canvasScale() const
+double ScreenLayoutCanvas::canvasScale() const
 {
     const QRectF bounds = canvasBounds();
     const double availableWidth = std::max(width() - 2 * CanvasMargin, 50.0);
-    const double availableHeight = std::max(height() - 2 * CanvasMargin - HintBandHeight, 50.0);
+    const double availableHeight = std::max(height() - 2 * CanvasMargin, 50.0);
     return std::min(availableWidth / bounds.width(), availableHeight / bounds.height());
 }
 
-QPointF ScreenLayoutDialog::canvasOrigin() const
+QPointF ScreenLayoutCanvas::canvasOrigin() const
 {
     const QRectF bounds = canvasBounds();
     const double scale = canvasScale();
-    return QPointF((width() - bounds.width() * scale) / 2 - bounds.left() * scale,
-        (height() - HintBandHeight - bounds.height() * scale) / 2 - bounds.top() * scale);
+    return QPointF((width() - bounds.width() * scale) / 2.0 - bounds.left() * scale,
+        (height() - bounds.height() * scale) / 2.0 - bounds.top() * scale);
 }
 
-QRectF ScreenLayoutDialog::widgetRectFor(const ScreenLayoutEntry &entry) const
+QRectF ScreenLayoutCanvas::widgetRectFor(const ScreenLayoutEntry &entry) const
 {
     const double scale = canvasScale();
     const QPointF origin = canvasOrigin();
@@ -119,77 +158,147 @@ QRectF ScreenLayoutDialog::widgetRectFor(const ScreenLayoutEntry &entry) const
         entry.width * scale, entry.height * scale);
 }
 
-QString ScreenLayoutDialog::deviceAt(const QPointF &widgetPoint) const
+QString ScreenLayoutCanvas::deviceAt(const QPointF &widgetPoint) const
 {
-    for (const auto &entry : entries_)
-        if (widgetRectFor(entry).contains(widgetPoint))
-            return entry.deviceId;
+    for (int i = entries_.size() - 1; i >= 0; --i) {
+        if (widgetRectFor(entries_.at(i)).contains(widgetPoint))
+            return entries_.at(i).deviceId;
+    }
     return QString();
 }
 
-QColor ScreenLayoutDialog::deviceColor(const QString &deviceId) const
+QColor ScreenLayoutCanvas::deviceColor(const QString &deviceId) const
 {
+    const auto &pal = devicePalette();
     if (deviceId == localDeviceId_)
-        return QColor(0x2d, 0x7d, 0xd2);
-    // Stable hue per device id.
+        return pal.at(0);
     const uint hash = qHash(deviceId);
-    return QColor::fromHsv(static_cast<int>(hash % 360), 140, 180);
+    return pal.at(static_cast<int>(hash % static_cast<uint>(pal.size())));
 }
 
-void ScreenLayoutDialog::paintEvent(QPaintEvent *)
+QString ScreenLayoutCanvas::screenLabel(const ScreenLayoutEntry &entry) const
+{
+    const QString suffix = entry.deviceId.size() <= 4
+        ? entry.deviceId.toUpper()
+        : entry.deviceId.right(4).toUpper();
+    QString name = deviceNames_.value(entry.deviceId, QStringLiteral("Unknown Device · %1").arg(suffix));
+    if (entry.deviceId == localDeviceId_)
+        name += QStringLiteral(" · This Device");
+
+    int deviceScreenCount = 0;
+    for (const auto &other : entries_) {
+        if (other.deviceId == entry.deviceId)
+            ++deviceScreenCount;
+    }
+    if (deviceScreenCount <= 1)
+        return name;
+    bool ok = false;
+    const int idx = entry.screenId.section(u'#', -1).toInt(&ok);
+    return ok ? QStringLiteral("%1 #%2").arg(name).arg(idx + 1) : name;
+}
+
+void ScreenLayoutCanvas::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
 
+    const bool dark = palette().color(QPalette::Window).lightness() < 128;
+    const QColor canvasBg = dark ? QColor(0x16, 0x19, 0x20) : QColor(0xF8, 0xFA, 0xFC);
+    const QColor dotColor = dark ? QColor(0x32, 0x38, 0x46, 120) : QColor(0xCB, 0xD5, 0xE1, 140);
+    const QColor primaryText = dark ? QColor(0xF3, 0xF4, 0xF6) : QColor(0x18, 0x1C, 0x24);
+    const QColor mutedText = dark ? QColor(0x9A, 0xA3, 0xB2) : QColor(0x5F, 0x6A, 0x7D);
+
+    painter.fillRect(rect(), canvasBg);
+
+    // Subtle orientation dot grid matching Windows Avalonia canvas.
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(dotColor);
+    constexpr int gridStep = 24;
+    for (int gx = gridStep; gx < width(); gx += gridStep) {
+        for (int gy = gridStep; gy < height(); gy += gridStep)
+            painter.drawRect(QRectF(gx - 0.75, gy - 0.75, 1.5, 1.5));
+    }
+
     for (const auto &entry : entries_) {
         const QRectF rect = widgetRectFor(entry);
         const bool online = onlineDeviceIds_.contains(entry.deviceId);
-        const bool enabled = deviceEnabled_.value(entry.deviceId, false) || entry.deviceId == localDeviceId_;
-        QColor fill = deviceColor(entry.deviceId);
-        fill.setAlpha(online ? 190 : 70);
-        painter.setBrush(fill);
-        QPen pen(online ? fill.darker(140) : QColor(120, 120, 120), 2);
-        if (!online)
-            pen.setStyle(Qt::DashLine);
-        painter.setPen(pen);
-        painter.drawRoundedRect(rect, 6, 6);
+        const bool enabled = deviceEnabled_.value(entry.deviceId, true);
+        const bool inputDisabled = online && !enabled;
+        const bool isLocal = entry.deviceId == localDeviceId_;
+        const QColor base = deviceColor(entry.deviceId);
 
-        const QString name = deviceNames_.value(entry.deviceId, entry.deviceId.left(8));
-        const QString screenIndex = entry.screenId.section(u'#', -1);
-        QString label = QStringLiteral("%1\n%2×%3").arg(name).arg(entry.width).arg(entry.height);
-        if (!screenIndex.isEmpty() && screenIndex != QStringLiteral("0"))
-            label = QStringLiteral("%1 #%2\n%3×%4").arg(name, screenIndex).arg(entry.width).arg(entry.height);
+        QColor fill = base;
+        fill.setAlpha(online ? (inputDisabled ? 36 : 64) : 24);
+        QColor border = base;
+        border.setAlpha(online ? (inputDisabled ? 160 : 245) : 120);
+
+        QPen pen(border, isLocal ? 2.8 : 1.6);
+        if (!online || inputDisabled)
+            pen.setStyle(Qt::DashLine);
+
+        const double radius = std::min(8.0, std::min(rect.width(), rect.height()) * 0.12);
+        painter.setBrush(fill);
+        painter.setPen(pen);
+        painter.drawRoundedRect(rect, radius, radius);
+
+        if (rect.width() <= 44 || rect.height() <= 30)
+            continue;
+
+        QString subtitle;
         if (!online)
-            label += QStringLiteral("\n(offline)");
-        else if (!enabled && entry.deviceId != localDeviceId_)
-            label += QStringLiteral("\n(input sharing off)");
-        painter.setPen(online ? Qt::white : QColor(80, 80, 80));
-        painter.drawText(rect.adjusted(4, 4, -4, -4), Qt::AlignCenter | Qt::TextWordWrap, label);
+            subtitle = QStringLiteral("Disconnected");
+        else if (inputDisabled)
+            subtitle = QStringLiteral("Input Sharing Off");
+        else
+            subtitle = QStringLiteral("%1×%2").arg(entry.width).arg(entry.height);
+
+        const QString title = screenLabel(entry);
+        QFont titleFont = font();
+        titleFont.setPointSizeF(9.5);
+        titleFont.setWeight(QFont::DemiBold);
+        QFont subFont = font();
+        subFont.setPointSizeF(8.5);
+
+        const QRectF textArea = rect.adjusted(6, 4, -6, -4);
+        const QRectF titleBox(textArea.left(), textArea.center().y() - 18, textArea.width(), 20);
+        const QRectF subBox(textArea.left(), textArea.center().y() + 2, textArea.width(), 16);
+
+        painter.setFont(titleFont);
+        painter.setPen((online && !inputDisabled) ? primaryText : mutedText);
+        painter.drawText(titleBox, Qt::AlignHCenter | Qt::AlignBottom,
+            painter.fontMetrics().elidedText(title, Qt::ElideRight, static_cast<int>(titleBox.width())));
+
+        painter.setFont(subFont);
+        painter.setPen(mutedText);
+        painter.drawText(subBox, Qt::AlignHCenter | Qt::AlignTop,
+            painter.fontMetrics().elidedText(subtitle, Qt::ElideRight, static_cast<int>(subBox.width())));
     }
 
-    // Cursor dots: filled for this machine, outlined for peers.
-    const auto drawDot = [this, &painter](const CursorDot &dot, bool local) {
+    const auto drawDot = [this, &painter](const CursorDot &dot, const QColor &fillColor) {
         for (const auto &entry : entries_) {
             if (entry.screenId != dot.screenId)
                 continue;
             const QRectF rect = widgetRectFor(entry);
-            const QPointF point(rect.left() + dot.normalizedX * rect.width(),
+            const QPointF pt(rect.left() + dot.normalizedX * rect.width(),
                 rect.top() + dot.normalizedY * rect.height());
-            painter.setPen(QPen(Qt::black, 1));
-            painter.setBrush(local ? QColor(255, 255, 255) : QColor(255, 210, 60));
-            painter.drawEllipse(point, 4, 4);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(0, 0, 0, 65));
+            painter.drawEllipse(QPointF(pt.x(), pt.y() + 2.0), 6.5, 6.5);
+            painter.setPen(QPen(QColor(0, 0, 0, 170), 1.5));
+            painter.setBrush(fillColor);
+            painter.drawEllipse(pt, 6.5, 6.5);
         }
     };
-    for (const auto &dot : std::as_const(remoteCursors_))
-        drawDot(dot, false);
+    for (auto it = remoteCursors_.cbegin(); it != remoteCursors_.cend(); ++it)
+        drawDot(it.value(), deviceColor(it.key()));
     if (!localCursor_.screenId.isEmpty())
-        drawDot(localCursor_, true);
+        drawDot(localCursor_, Qt::white);
 }
 
-void ScreenLayoutDialog::mousePressEvent(QMouseEvent *event)
+void ScreenLayoutCanvas::mousePressEvent(QMouseEvent *event)
 {
     if (event->button() != Qt::LeftButton) {
-        QDialog::mousePressEvent(event);
+        QWidget::mousePressEvent(event);
         return;
     }
     const QString deviceId = deviceAt(event->position());
@@ -203,7 +312,7 @@ void ScreenLayoutDialog::mousePressEvent(QMouseEvent *event)
             dragStartPositions_.insert(entry.screenId, QPointF(entry.x, entry.y));
 }
 
-void ScreenLayoutDialog::mouseMoveEvent(QMouseEvent *event)
+void ScreenLayoutCanvas::mouseMoveEvent(QMouseEvent *event)
 {
     if (draggingDeviceId_.isEmpty())
         return;
@@ -219,16 +328,14 @@ void ScreenLayoutDialog::mouseMoveEvent(QMouseEvent *event)
     update();
 }
 
-void ScreenLayoutDialog::mouseReleaseEvent(QMouseEvent *event)
+void ScreenLayoutCanvas::mouseReleaseEvent(QMouseEvent *event)
 {
     if (event->button() != Qt::LeftButton || draggingDeviceId_.isEmpty()) {
-        QDialog::mouseReleaseEvent(event);
+        QWidget::mouseReleaseEvent(event);
         return;
     }
     const QString draggedId = draggingDeviceId_;
     draggingDeviceId_.clear();
-    // Dragging is free (overlaps and gaps allowed so groups are easy to move);
-    // the release magnets the group flush against its nearest neighbor.
     const QPointF snap = snapDeltaForGroup(entries_, draggedId);
     QList<ScreenLayoutEntry> moved;
     for (auto &entry : entries_) {
@@ -243,7 +350,7 @@ void ScreenLayoutDialog::mouseReleaseEvent(QMouseEvent *event)
         emit layoutChanged(moved);
 }
 
-QPointF ScreenLayoutDialog::snapDeltaForGroup(const QList<ScreenLayoutEntry> &entries, const QString &deviceId)
+QPointF ScreenLayoutCanvas::snapDeltaForGroup(const QList<ScreenLayoutEntry> &entries, const QString &deviceId)
 {
     QList<QRectF> memberRects;
     QList<QRectF> others;
@@ -292,19 +399,63 @@ QPointF ScreenLayoutDialog::snapDeltaForGroup(const QList<ScreenLayoutEntry> &en
     return bestDelta.value_or(QPointF(0, 0));
 }
 
-void ScreenLayoutDialog::contextMenuEvent(QContextMenuEvent *event)
+void ScreenLayoutCanvas::contextMenuEvent(QContextMenuEvent *event)
 {
     const QString deviceId = deviceAt(event->pos());
-    if (deviceId.isEmpty() || deviceId == localDeviceId_)
+    // Only offer Forget for offline peer devices (consistent with macOS & Windows).
+    if (deviceId.isEmpty() || deviceId == localDeviceId_ || onlineDeviceIds_.contains(deviceId))
         return;
-    const QString name = deviceNames_.value(deviceId, deviceId.left(8));
+    const QString name = deviceNames_.value(deviceId, QStringLiteral("Offline Device"));
     QMenu menu(this);
-    QAction *forget = menu.addAction(QStringLiteral("Forget %1").arg(name));
+    QAction *forget = menu.addAction(QStringLiteral("Forget This Device"));
     if (menu.exec(event->globalPos()) != forget)
         return;
-    if (QMessageBox::question(this, QStringLiteral("Forget device"),
-            QStringLiteral("Permanently remove %1 from the shared screen layout?").arg(name))
+    if (QMessageBox::question(this, QStringLiteral("Forget This Device"),
+            QStringLiteral("Forget %1 and remove its saved screens from the shared layout?").arg(name))
         != QMessageBox::Yes)
         return;
     emit forgetDeviceRequested(deviceId);
+}
+
+// Standalone dialog wrapper
+ScreenLayoutDialog::ScreenLayoutDialog(QWidget *parent) : QDialog(parent)
+{
+    setWindowTitle(QStringLiteral("Screen Layout"));
+    resize(640, 440);
+    setMinimumSize(420, 320);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(8);
+    canvas_ = new ScreenLayoutCanvas(this);
+    connect(canvas_, &ScreenLayoutCanvas::layoutChanged, this, &ScreenLayoutDialog::layoutChanged);
+    connect(canvas_, &ScreenLayoutCanvas::forgetDeviceRequested, this, &ScreenLayoutDialog::forgetDeviceRequested);
+    layout->addWidget(canvas_, 1);
+    hint_ = new QLabel(QStringLiteral(
+        "Drag screens to match your desk. Right-click an offline device to forget it."));
+    hint_->setWordWrap(true);
+    hint_->setAlignment(Qt::AlignHCenter);
+    layout->addWidget(hint_);
+}
+
+void ScreenLayoutDialog::updateLayout(const QList<ScreenLayoutEntry> &entries, const QString &localDeviceId,
+    const QHash<QString, QString> &deviceNames, const QSet<QString> &onlineDeviceIds,
+    const QHash<QString, bool> &deviceEnabled)
+{
+    canvas_->updateLayout(entries, localDeviceId, deviceNames, onlineDeviceIds, deviceEnabled);
+}
+
+void ScreenLayoutDialog::setLocalCursor(const QString &screenId, double normalizedX, double normalizedY)
+{
+    canvas_->setLocalCursor(screenId, normalizedX, normalizedY);
+}
+
+void ScreenLayoutDialog::updateRemoteCursor(const QString &deviceId, const QString &screenId,
+    double normalizedX, double normalizedY)
+{
+    canvas_->updateRemoteCursor(deviceId, screenId, normalizedX, normalizedY);
+}
+
+QPointF ScreenLayoutDialog::snapDeltaForGroup(const QList<ScreenLayoutEntry> &entries, const QString &deviceId)
+{
+    return ScreenLayoutCanvas::snapDeltaForGroup(entries, deviceId);
 }

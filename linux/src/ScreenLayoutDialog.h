@@ -5,17 +5,16 @@
 #include <QDialog>
 #include <QHash>
 #include <QSet>
+#include <QWidget>
 
 class QLabel;
 
-// The shared screen-layout editor: every monitor of every machine is a rect on
-// one canvas. A machine's own monitors drag together as one group; drops apply
-// immediately (client drags are sent to the server as requests). Right-click
-// an offline device to forget it.
-class ScreenLayoutDialog final : public QDialog {
+// Reusable HiDPI interactive screen-layout canvas embedded both in the main window's
+// Screen Layout page and inside ScreenLayoutDialog (for tests / standalone usage).
+class ScreenLayoutCanvas final : public QWidget {
     Q_OBJECT
 public:
-    explicit ScreenLayoutDialog(QWidget *parent = nullptr);
+    explicit ScreenLayoutCanvas(QWidget *parent = nullptr);
 
     void updateLayout(const QList<ScreenLayoutEntry> &entries, const QString &localDeviceId,
         const QHash<QString, QString> &deviceNames, const QSet<QString> &onlineDeviceIds,
@@ -23,13 +22,11 @@ public:
     void setLocalCursor(const QString &screenId, double normalizedX, double normalizedY);
     void updateRemoteCursor(const QString &deviceId, const QString &screenId,
         double normalizedX, double normalizedY);
+    void autoArrange();
 
-    // The zero-gap snap applied when a drag is released: the delta that moves
-    // `deviceId`'s whole group flush against the nearest other machine's edge
-    // (or out of an overlap), preferring the axis with more span overlap.
-    // Returns (0,0) when the group already touches without overlapping, or no
-    // overlap-free touching position exists. Public for tests.
     static QPointF snapDeltaForGroup(const QList<ScreenLayoutEntry> &entries, const QString &deviceId);
+
+    QSize sizeHint() const override { return {680, 420}; }
 
 signals:
     void layoutChanged(const QList<ScreenLayoutEntry> &entries);
@@ -55,6 +52,7 @@ private:
     QRectF widgetRectFor(const ScreenLayoutEntry &entry) const;
     QString deviceAt(const QPointF &widgetPoint) const;
     QColor deviceColor(const QString &deviceId) const;
+    QString screenLabel(const ScreenLayoutEntry &entry) const;
 
     QList<ScreenLayoutEntry> entries_;
     QString localDeviceId_;
@@ -66,6 +64,29 @@ private:
 
     QString draggingDeviceId_;
     QPointF dragStartWidgetPos_;
-    QHash<QString, QPointF> dragStartPositions_; // screenId -> canvas x/y at press
+    QHash<QString, QPointF> dragStartPositions_;
+};
+
+// Standalone dialog wrapper kept for unit tests and legacy call sites.
+class ScreenLayoutDialog final : public QDialog {
+    Q_OBJECT
+public:
+    explicit ScreenLayoutDialog(QWidget *parent = nullptr);
+
+    void updateLayout(const QList<ScreenLayoutEntry> &entries, const QString &localDeviceId,
+        const QHash<QString, QString> &deviceNames, const QSet<QString> &onlineDeviceIds,
+        const QHash<QString, bool> &deviceEnabled);
+    void setLocalCursor(const QString &screenId, double normalizedX, double normalizedY);
+    void updateRemoteCursor(const QString &deviceId, const QString &screenId,
+        double normalizedX, double normalizedY);
+
+    static QPointF snapDeltaForGroup(const QList<ScreenLayoutEntry> &entries, const QString &deviceId);
+
+signals:
+    void layoutChanged(const QList<ScreenLayoutEntry> &entries);
+    void forgetDeviceRequested(const QString &deviceId);
+
+private:
+    ScreenLayoutCanvas *canvas_ = nullptr;
     QLabel *hint_ = nullptr;
 };

@@ -4,8 +4,8 @@
 #include "CryptoBox.h"
 #include "FileTransferCoordinator.h"
 #include "InputSharingCoordinator.h"
+#include "MainWindow.h"
 #include "PortForwardCoordinator.h"
-#include "PortForwardDialog.h"
 #include "ScreenLayoutDialog.h"
 #include "SleepPreventionController.h"
 #include "TimePlanDialog.h"
@@ -18,42 +18,26 @@
 #include "X11InputBackend.h"
 
 #include <QAction>
-#include <QActionGroup>
 #include <QApplication>
-#include <QCheckBox>
-#include <QComboBox>
 #include <QCursor>
 #include <QDateTime>
-#include <QDesktopServices>
 #include <QDebug>
-#include <QDialog>
 #include <QDir>
-#include <QFormLayout>
-#include <QGroupBox>
+#include <QFileInfo>
 #include <QHostInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QIcon>
-#include <QImage>
-#include <QInputDialog>
-#include <QLabel>
-#include <QLineEdit>
-#include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
 #include <QNetworkInterface>
-#include <QPixmap>
-#include <QPushButton>
 #include <QScreen>
 #include <QFile>
 #include <QSaveFile>
 #include <QSignalBlocker>
-#include <QSpinBox>
 #include <QStandardPaths>
-#include <QStatusBar>
 #include <QSystemTrayIcon>
-#include <QVBoxLayout>
 #include <QTimer>
 
 #include <algorithm>
@@ -178,26 +162,36 @@ void AppController::start()
     connect(transport_, &SyncTransport::binaryReceived, this, &AppController::handleBinaryFrame);
     connect(portForward_, &PortForwardCoordinator::statusChanged, this, &AppController::updateStatus);
     connect(portForward_, &PortForwardCoordinator::errorOccurred, this, &AppController::reportError);
-    connect(updates_, &UpdateController::checkFailed, this, &AppController::reportError);
+    connect(updates_, &UpdateController::statusChanged, this, [this](const QString &status) {
+        if (window_)
+            window_->setUpdateStatus(status);
+    });
+    connect(updates_, &UpdateController::checkFailed, this, [this](const QString &details) {
+        if (window_)
+            window_->setUpdateStatus(details);
+        reportError(details);
+    });
     connect(updates_, &UpdateController::upToDate, this, [this] {
-        QMessageBox::information(window_, QStringLiteral("Clipboard Sync"), QStringLiteral("Clipboard Sync is up to date."));
+        if (window_)
+            window_->setUpdateStatus(QStringLiteral("Clipboard Sync is up to date."));
     });
     connect(updates_, &UpdateController::updateAvailable, this,
         [this](const QString &version, const QUrl &url, const QString &action) {
-            const auto answer = QMessageBox::question(window_, QStringLiteral("Update available"),
-                QStringLiteral("Clipboard Sync %1 is available via %2.\n\n%3?").arg(version, updates_->installSourceName(), action));
-            if (answer == QMessageBox::Yes)
-                updates_->installOrOpen(url);
+            if (window_) {
+                window_->setUpdateStatus(
+                    QStringLiteral("Clipboard Sync %1 is available via %2.").arg(version, updates_->installSourceName()),
+                    url, action);
+            }
         });
 
     input_->configure(config_.deviceId);
     connect(input_, &InputSharingCoordinator::messageReady, this,
         [this](const QJsonObject &message, const QString &target) { publishEncrypted(message, true, target); });
     connect(input_, &InputSharingCoordinator::statusChanged, this, [this](const QString &status) {
-        if (inputStatusLabel_)
-            inputStatusLabel_->setText(status);
+        lastInputStatusText_ = status;
         if (inputStatusAction_)
             inputStatusAction_->setText(status);
+        syncMainWindow();
     });
     connect(input_, &InputSharingCoordinator::localPhysicalInput,
         this, &AppController::handleLocalPhysicalMouseActivity);
@@ -220,10 +214,22 @@ void AppController::start()
     updateInputCoordinator();
 
     clipboard_->start();
-    if (config_.isComplete() && !config_.paused)
+    if (config_.isComplete() && !config_.paused) {
         restartSync();
-    else
+    } else if (!config_.isComplete()) {
+        updateStatus(QStringLiteral("Complete setup in Settings"));
         showSettings();
+    } else {
+        updateStatus(QStringLiteral("Sync paused"));
+    }
+    syncMainWindow();
+    window_->refreshPortForwardRules(config_.portForwardRules, {}, false);
+    if (window_) {
+        QList<MainWindow::DeviceInfo> devs;
+        devs.append(MainWindow::DeviceInfo{config_.deviceId, QHostInfo::localHostName(), localLanAddress(),
+            roleString(), true, config_.inputSharingEnabled});
+        window_->refreshPortForwardRules(config_.portForwardRules, devs, false);
+    }
     updates_->check(false);
     auto *presenceTimer = new QTimer(this);
     presenceTimer->setInterval(10000);
@@ -241,43 +247,89 @@ void AppController::buildUi()
             QIcon::fromTheme(QStringLiteral("edit-paste")));
     }
     QApplication::setWindowIcon(appIcon);
-    window_ = new QMainWindow;
-    window_->setWindowTitle(QStringLiteral("Clipboard Sync"));
-    window_->resize(480, 300);
-    auto *central = new QWidget(window_);
-    auto *layout = new QVBoxLayout(central);
-    auto *title = new QLabel(QStringLiteral("Clipboard Sync"));
-    QFont titleFont = title->font();
-    titleFont.setPointSize(titleFont.pointSize() + 5);
-    titleFont.setBold(true);
-    title->setFont(titleFont);
-    layout->addWidget(title);
-    statusLabel_ = new QLabel(QStringLiteral("Not configured"));
-    statusLabel_->setWordWrap(true);
-    layout->addWidget(statusLabel_);
-    inputStatusLabel_ = new QLabel(QStringLiteral("Input sharing is off"));
-    inputStatusLabel_->setWordWrap(true);
-    layout->addWidget(inputStatusLabel_);
-    auto *environment = new QLabel(QStringLiteral("%1 · %2\n%3")
-        .arg(capabilities_.sessionName(), capabilities_.desktop, capabilities_.limitations.join(QStringLiteral("\n"))));
-    environment->setWordWrap(true);
-    layout->addWidget(environment);
-    layout->addStretch();
-    auto *settings = new QPushButton(QStringLiteral("Settings"));
-    connect(settings, &QPushButton::clicked, this, &AppController::showSettings);
-    layout->addWidget(settings);
-    window_->setCentralWidget(central);
 
+    window_ = new MainWindow(capabilities_.trayAvailable);
+    connect(window_, &MainWindow::togglePauseRequested, this, &AppController::togglePauseSync);
+    connect(window_, &MainWindow::reconnectRequested, this, [this] {
+        config_.paused = false;
+        config_.save();
+        restartSync();
+    });
+    connect(window_, &MainWindow::inputSharingToggled, this, &AppController::setInputSharingEnabled);
+    connect(window_, &MainWindow::controlDeviceSelected, this, &AppController::setControlDevice);
+    connect(window_, &MainWindow::autoControlSelected, this, &AppController::setAutoControlDevice);
+    connect(window_, &MainWindow::sendFilesRequested, this, &AppController::sendFilesToPeer);
+    connect(window_, &MainWindow::useHistoryEntryRequested, this, [this](const QJsonObject &entry) {
+        clipboard_->applyRemote(entry);
+        publishClipboard(entry);
+    });
+    connect(window_, &MainWindow::clearHistoryRequested, this, [this] {
+        history_.clear();
+        window_->refreshHistory(history_);
+    });
+    connect(window_, &MainWindow::layoutViewActiveChanged, this, [this](bool active) {
+        if (active) {
+            if (layoutStore_.merge(config_.deviceId, inputBackend_->screens())) {
+                updateInputCoordinator();
+                if (config_.mode == AppConfig::Mode::Server)
+                    broadcastLayout();
+            }
+            refreshLayoutDialog();
+        }
+        broadcastLayoutWatch(active);
+        updateCursorReporting();
+    });
+    connect(window_, &MainWindow::layoutChanged, this, &AppController::applyLocalLayoutChange);
+    connect(window_, &MainWindow::forgetDeviceRequested, this, &AppController::forgetDevice);
+    connect(window_, &MainWindow::portForwardRulesCommitted, this, &AppController::commitPortForwardRulesDirect);
+    connect(window_, &MainWindow::sleepDurationSelected, this, &AppController::setSleepPrevention);
+    connect(window_, &MainWindow::sleepTimePlanChanged, this, &AppController::applySleepPreventionTimePlan);
+    connect(window_, &MainWindow::lowBatteryGuardToggled, this, &AppController::setLowBatterySleepPreventionGuard);
+    connect(window_, &MainWindow::settingsSaved, this, &AppController::applySettings);
+    connect(window_, &MainWindow::launchAtLoginToggled, this, [this](bool enabled) {
+        try {
+            setLaunchAtLogin(enabled);
+        } catch (const std::exception &error) {
+            reportError(QStringLiteral("Could not update launch-at-login: %1").arg(QString::fromUtf8(error.what())));
+        }
+        syncMainWindow();
+    });
+    connect(window_, &MainWindow::checkUpdatesRequested, this, [this] { updates_->check(true); });
+    connect(window_, &MainWindow::installUpdateRequested, updates_, &UpdateController::installOrOpen);
+    connect(window_, &MainWindow::clipboardFilesPollRequested, this, [this] {
+        if (window_)
+            window_->refreshClipboardFiles(peekClipboardFileNames());
+        rebuildSendFilesMenu();
+    });
+
+    // Minimal system tray menu matching Windows:
+    // Open Clipboard Sync, live status (+ action when needed), Send Files from Clipboard,
+    // Input Sharing & Control Device, Pause/Resume Sync, Quit.
     auto *menu = new QMenu;
-    auto *statusAction = menu->addAction(QStringLiteral("Open Clipboard Sync"));
-    connect(statusAction, &QAction::triggered, window_, &QWidget::show);
-    menu->addAction(QStringLiteral("Settings"), this, &AppController::showSettings);
-    // Submenus are rebuilt eagerly on every state change: on KDE the tray menu
-    // is exported over DBusMenu, where aboutToShow-driven population arrives
-    // too late and the submenu stays empty.
-    historyMenu_ = menu->addMenu(QStringLiteral("History"));
-    rebuildHistoryMenu();
-    menu->addAction(QStringLiteral("Send Files from Clipboard"), this, &AppController::sendFilesFromClipboard);
+    QAction *openAction = menu->addAction(QStringLiteral("Open Clipboard Sync"));
+    QFont boldFont = openAction->font();
+    boldFont.setBold(true);
+    openAction->setFont(boldFont);
+    connect(openAction, &QAction::triggered, window_, &MainWindow::showAndActivate);
+
+    menu->addSeparator();
+    trayStatusAction_ = menu->addAction(QStringLiteral("Status: Stopped"));
+    trayStatusAction_->setEnabled(false);
+    trayStatusFixAction_ = menu->addAction(QStringLiteral("Complete Setup..."));
+    connect(trayStatusFixAction_, &QAction::triggered, this, [this] {
+        if (!config_.isComplete()) {
+            showSettings();
+        } else {
+            config_.paused = false;
+            config_.save();
+            restartSync();
+        }
+    });
+
+    menu->addSeparator();
+    sendFilesMenu_ = menu->addMenu(QStringLiteral("Send Files from Clipboard"));
+    rebuildSendFilesMenu();
+
     menu->addSeparator();
     inputStatusAction_ = menu->addAction(QStringLiteral("Input sharing is off"));
     inputStatusAction_->setEnabled(false);
@@ -287,67 +339,18 @@ void AppController::buildUi()
     connect(inputSharingAction_, &QAction::triggered, this, &AppController::toggleInputSharing);
     controlDeviceMenu_ = menu->addMenu(QStringLiteral("Control Device"));
     rebuildControlDeviceMenu();
-    menu->addAction(QStringLiteral("Screen Layout…"), this, &AppController::showScreenLayout);
+
     menu->addSeparator();
     pauseAction_ = menu->addAction(QStringLiteral("Pause Sync"));
-    connect(pauseAction_, &QAction::triggered, this, [this] {
-        config_.paused = !config_.paused;
-        config_.save();
-        pauseAction_->setText(config_.paused ? QStringLiteral("Resume Sync") : QStringLiteral("Pause Sync"));
-        config_.paused ? transport_->stop() : restartSync();
-    });
-    auto *more = menu->addMenu(QStringLiteral("More Features"));
-    more->addAction(QStringLiteral("Port Forward"), this, &AppController::showPortForward);
-    sleepPreventionMenu_ = more->addMenu(QStringLiteral("Prevent System Sleep"));
-    sleepPreventionStatusAction_ = sleepPreventionMenu_->addAction(QStringLiteral("Status: Off"));
-    sleepPreventionStatusAction_->setEnabled(false);
-    sleepPreventionMenu_->addSeparator();
-    auto *sleepPreventionGroup = new QActionGroup(sleepPreventionMenu_);
-    sleepPreventionGroup->setExclusive(true);
-    for (const SleepPreventionChoice &choice : SleepPreventionController::choices()) {
-        QAction *action = sleepPreventionMenu_->addAction(choice.title);
-        action->setCheckable(true);
-        action->setProperty("sleepPreventionDuration", static_cast<int>(choice.duration));
-        sleepPreventionGroup->addAction(action);
-        sleepPreventionActions_.append(action);
-        connect(action, &QAction::triggered, this, [this, duration = choice.duration] {
-            setSleepPrevention(duration);
-        });
-    }
-    sleepPreventionMenu_->addAction(QStringLiteral("Edit Time Plan..."), this, &AppController::showTimePlan);
-    sleepPreventionMenu_->addSeparator();
-    lowBatterySleepPreventionAction_ = sleepPreventionMenu_->addAction(
-        QStringLiteral("Disable below 20% battery (on battery power)"));
-    lowBatterySleepPreventionAction_->setCheckable(true);
-    connect(lowBatterySleepPreventionAction_, &QAction::triggered,
-        this, &AppController::setLowBatterySleepPreventionGuard);
-    auto *launchAtLogin = more->addAction(QStringLiteral("Launch at Login"));
-    launchAtLogin->setCheckable(true);
-    launchAtLogin->setChecked(launchAtLoginEnabled());
-    connect(launchAtLogin, &QAction::toggled, this, [this, launchAtLogin](bool enabled) {
-        try {
-            setLaunchAtLogin(enabled);
-        } catch (const std::exception &error) {
-            const QSignalBlocker blocker(launchAtLogin);
-            launchAtLogin->setChecked(!enabled);
-            reportError(QStringLiteral("Could not update launch-at-login: %1").arg(QString::fromUtf8(error.what())));
-        }
-    });
+    connect(pauseAction_, &QAction::triggered, this, &AppController::togglePauseSync);
+
     menu->addSeparator();
-    menu->addAction(QStringLiteral("Check for Updates"), this, [this] { updates_->check(true); });
-    menu->addSeparator();
-    menu->addAction(QStringLiteral("About Clipboard Sync…"), this, [this] {
-        QMessageBox::about(window_, QStringLiteral("About Clipboard Sync"),
-            QStringLiteral("Clipboard Sync\nVersion %1\n© 2026 Zhuo Fu").arg(QCoreApplication::applicationVersion()));
+    menu->addAction(QStringLiteral("Quit"), this, [this] {
+        if (window_)
+            window_->setAllowQuit(true);
+        qApp->quit();
     });
-    menu->addAction(QStringLiteral("Project Homepage"), this, [] {
-        QDesktopServices::openUrl(QUrl(QStringLiteral("https://clipboardsync.fuzhuo.me")));
-    });
-    menu->addAction(QStringLiteral("Send Feedback…"), this, [] {
-        QDesktopServices::openUrl(QUrl(QStringLiteral("mailto:qiudaomao@gmail.com?subject=Clipboard%20Sync%20Feedback")));
-    });
-    menu->addSeparator();
-    menu->addAction(QStringLiteral("Quit"), qApp, &QCoreApplication::quit);
+
     QIcon trayIcon(QStringLiteral(":/icons/tray-icon.png"));
     if (trayIcon.isNull())
         trayIcon = appIcon;
@@ -355,13 +358,136 @@ void AppController::buildUi()
     tray_->setToolTip(QStringLiteral("Clipboard Sync"));
     tray_->setContextMenu(menu);
     connect(tray_, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
-        if (reason == QSystemTrayIcon::Trigger)
-            window_->show();
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
+            window_->showAndActivate();
     });
     if (capabilities_.trayAvailable)
         tray_->show();
-    else
-        window_->show();
+
+    window_->showAndActivate();
+}
+
+void AppController::syncMainWindow()
+{
+    if (!window_)
+        return;
+
+    MainWindow::UiState state;
+    state.config = config_;
+    state.statusText = lastStatusText_;
+    state.inputStatusText = lastInputStatusText_;
+    state.localLanAddress = localLanAddress();
+    state.sessionSummary = QStringLiteral("%1 · %2").arg(capabilities_.sessionName(), capabilities_.desktop);
+    state.capabilityLimitations = capabilities_.limitations;
+    state.peerCount = peerCount_;
+    state.needsSetup = !config_.isComplete();
+    state.isPaused = config_.paused;
+    state.isTransportActive = transportActive_;
+    state.launchAtLogin = launchAtLoginEnabled();
+    state.effectiveControlDeviceId = effectiveControlDeviceId();
+    state.clipboardFileNames = peekClipboardFileNames();
+    state.sleepSelection = sleepPrevention_->selection();
+    state.sleepStatusText = sleepPreventionStatusText();
+    if (sleepPrevention_->suspensionReason() != SleepPreventionSuspensionReason::None)
+        state.sleepSuspension = sleepPrevention_->suspensionReason();
+    state.lowBatteryGuard = sleepPrevention_->lowBatteryGuardEnabled();
+    state.sleepTimePlan = sleepPrevention_->timePlan();
+    state.installSourceName = updates_->installSourceName();
+
+    state.devices.append(MainWindow::DeviceInfo{
+        config_.deviceId,
+        QHostInfo::localHostName(),
+        state.localLanAddress,
+        roleString(),
+        true,
+        config_.inputSharingEnabled
+    });
+    QStringList peerIds = devices_.keys();
+    std::sort(peerIds.begin(), peerIds.end(), [this](const QString &a, const QString &b) {
+        return deviceDisplayName(a).localeAwareCompare(deviceDisplayName(b)) < 0;
+    });
+    for (const QString &id : peerIds) {
+        const PeerDevice &peer = devices_.value(id);
+        state.devices.append(MainWindow::DeviceInfo{
+            id,
+            peer.name.isEmpty() ? QStringLiteral("Unknown Device") : peer.name,
+            peer.address,
+            peer.role,
+            false,
+            peer.inputEnabled
+        });
+    }
+
+    window_->refreshState(state);
+    window_->refreshPortForwardRules(config_.portForwardRules, state.devices, false);
+
+    // Sync minimal tray items too
+    if (trayStatusAction_) {
+        const QString symbol = state.needsSetup
+            ? QStringLiteral("⚠")
+            : (peerCount_ > 0 ? QStringLiteral("●") : (!transportActive_ ? QStringLiteral("○") : QStringLiteral("◌")));
+        trayStatusAction_->setText(QStringLiteral("%1 Status: %2").arg(symbol, lastStatusText_));
+    }
+    if (trayStatusFixAction_) {
+        trayStatusFixAction_->setVisible(!config_.paused && (state.needsSetup || !transportActive_));
+        trayStatusFixAction_->setText(state.needsSetup ? QStringLiteral("Complete Setup...") : QStringLiteral("Reconnect"));
+    }
+    if (pauseAction_) {
+        pauseAction_->setVisible(!state.needsSetup);
+        pauseAction_->setText((config_.paused || !transportActive_)
+            ? QStringLiteral("Resume Sync")
+            : QStringLiteral("Pause Sync"));
+    }
+    rebuildSendFilesMenu();
+}
+
+void AppController::rebuildSendFilesMenu()
+{
+    if (!sendFilesMenu_)
+        return;
+    sendFilesMenu_->clear();
+    const QStringList names = peekClipboardFileNames();
+    if (names.isEmpty()) {
+        sendFilesMenu_->setTitle(QStringLiteral("Send Files from Clipboard (no file copied)"));
+        sendFilesMenu_->setEnabled(false);
+        return;
+    }
+    const QString summary = names.size() > 1
+        ? QStringLiteral("%1 +%2").arg(names.first()).arg(names.size() - 1)
+        : names.first();
+    sendFilesMenu_->setTitle(QStringLiteral("Send Files from Clipboard (%1)").arg(summary));
+    sendFilesMenu_->setEnabled(true);
+
+    if (devices_.isEmpty()) {
+        sendFilesMenu_->addAction(QStringLiteral("No Connected Devices"))->setEnabled(false);
+        return;
+    }
+    QStringList peerIds = devices_.keys();
+    std::sort(peerIds.begin(), peerIds.end(), [this](const QString &a, const QString &b) {
+        return deviceDisplayName(a).localeAwareCompare(deviceDisplayName(b)) < 0;
+    });
+    for (const QString &id : peerIds) {
+        const QString title = deviceDisplayName(id);
+        connect(sendFilesMenu_->addAction(title), &QAction::triggered, this, [this, id, title] {
+            sendFilesToPeer(id, title);
+        });
+    }
+}
+
+void AppController::togglePauseSync()
+{
+    config_.paused = !config_.paused;
+    config_.save();
+    if (config_.paused) {
+        transport_->stop();
+        transportActive_ = false;
+        peerCount_ = 0;
+        updateStatus(QStringLiteral("Sync paused"));
+        updateInputCoordinator();
+    } else {
+        restartSync();
+    }
+    syncMainWindow();
 }
 
 void AppController::setSleepPrevention(SleepPreventionDuration duration)
@@ -377,25 +503,6 @@ void AppController::setSleepPrevention(SleepPreventionDuration duration)
     config_.sleepPreventionUntil = expiration;
     config_.save();
     updateSleepPreventionMenu();
-
-    // Choosing Time Plan with an empty schedule prevents nothing, so surface the editor rather than
-    // leaving the user with a selected mode that silently does nothing.
-    if (duration == SleepPreventionDuration::TimePlan && config_.sleepPreventionTimePlan.isEmpty())
-        showTimePlan();
-}
-
-void AppController::showTimePlan()
-{
-    if (!timePlanDialog_) {
-        timePlanDialog_ = new TimePlanDialog(window_);
-        connect(timePlanDialog_, &TimePlanDialog::planChanged,
-            this, &AppController::applySleepPreventionTimePlan);
-    }
-    // Show before refreshing, matching showScreenLayout: the dialog only populates once visible.
-    timePlanDialog_->show();
-    timePlanDialog_->updatePlan(config_.sleepPreventionTimePlan);
-    timePlanDialog_->raise();
-    timePlanDialog_->activateWindow();
 }
 
 void AppController::applySleepPreventionTimePlan(const SleepTimePlan &plan)
@@ -426,30 +533,7 @@ void AppController::setLowBatterySleepPreventionGuard(bool enabled)
 
 void AppController::updateSleepPreventionMenu()
 {
-    for (QAction *action : std::as_const(sleepPreventionActions_)) {
-        const auto duration = static_cast<SleepPreventionDuration>(
-            action->property("sleepPreventionDuration").toInt());
-        action->setChecked(sleepPrevention_->selection() == duration);
-    }
-    if (lowBatterySleepPreventionAction_)
-        lowBatterySleepPreventionAction_->setChecked(sleepPrevention_->lowBatteryGuardEnabled());
-    if (sleepPreventionStatusAction_)
-        sleepPreventionStatusAction_->setText(sleepPreventionStatusText());
-    if (sleepPreventionMenu_) {
-        switch (sleepPrevention_->suspensionReason()) {
-        case SleepPreventionSuspensionReason::None:
-            sleepPreventionMenu_->setTitle(QStringLiteral("Prevent System Sleep"));
-            break;
-        case SleepPreventionSuspensionReason::LowBattery:
-            sleepPreventionMenu_->setTitle(
-                QStringLiteral("Prevent System Sleep (paused: battery below 20%)"));
-            break;
-        case SleepPreventionSuspensionReason::BatteryStatusUnavailable:
-            sleepPreventionMenu_->setTitle(
-                QStringLiteral("Prevent System Sleep (paused: battery status unavailable)"));
-            break;
-        }
-    }
+    syncMainWindow();
 }
 
 QString AppController::sleepPreventionStatusText() const
@@ -508,95 +592,34 @@ void AppController::reportSleepPreventionError(const QString &details)
 
 void AppController::showSettings()
 {
-    QDialog dialog(window_);
-    dialog.setWindowTitle(QStringLiteral("Clipboard Sync Settings"));
-    auto *layout = new QFormLayout(&dialog);
-    QComboBox mode;
-    mode.addItem(QStringLiteral("Server"));
-    mode.addItem(QStringLiteral("Child Device"));
-    mode.setCurrentIndex(config_.mode == AppConfig::Mode::Server ? 0 : 1);
-    QLineEdit host(config_.host);
-    QSpinBox port;
-    port.setRange(1, 65535);
-    port.setValue(config_.port);
-    QLineEdit password(config_.password);
-    password.setEchoMode(QLineEdit::Password);
-    password.setPlaceholderText(QStringLiteral("Required on every device"));
-    layout->addRow(QStringLiteral("Mode"), &mode);
-    layout->addRow(QStringLiteral("Server address"), &host);
-    layout->addRow(QStringLiteral("Port"), &port);
-    layout->addRow(QStringLiteral("Sync password"), &password);
-    QCheckBox encryptTransport(QStringLiteral("Encrypt transport (uncheck on trusted networks to save CPU)"));
-    encryptTransport.setChecked(config_.encryptTransport);
-    layout->addRow(&encryptTransport);
+    if (!window_)
+        return;
+    window_->navigateTo(MainWindow::Section::Settings, !config_.isComplete());
+    window_->showAndActivate();
+}
 
-    QCheckBox reverseScroll(QStringLiteral("Reverse mouse vertical scroll"));
-    reverseScroll.setChecked(config_.reverseMouseVerticalScroll);
-    layout->addRow(&reverseScroll);
-    // Applied by the device receiving remote keyboard input.
-    QGroupBox mapping(QStringLiteral("Receive Key Mapping"));
-    auto *mappingLayout = new QFormLayout(&mapping);
-    const QStringList modifierNames{QStringLiteral("Shift"), QStringLiteral("Control"),
-        QStringLiteral("Alt"), QStringLiteral("Meta")};
-    QList<QComboBox *> modifierBoxes;
-    const QStringList currentTargets{config_.keyboardModifierMap.shift, config_.keyboardModifierMap.control,
-        config_.keyboardModifierMap.alt, config_.keyboardModifierMap.meta};
-    for (int index = 0; index < modifierNames.size(); ++index) {
-        auto *box = new QComboBox(&mapping);
-        box->addItems(modifierNames);
-        box->setCurrentText(currentTargets.at(index));
-        mappingLayout->addRow(modifierNames.at(index), box);
-        modifierBoxes.append(box);
-    }
-    layout->addRow(&mapping);
-
-    QPushButton save(QStringLiteral("Save"));
-    layout->addRow(&save);
-    connect(&mode, &QComboBox::currentIndexChanged, &dialog, [&host](int index) { host.setEnabled(index == 1); });
-    host.setEnabled(mode.currentIndex() == 1);
-    connect(&save, &QPushButton::clicked, &dialog, [&] {
-        if (password.text().isEmpty() || (mode.currentIndex() == 1 && host.text().trimmed().isEmpty())) {
-            QMessageBox::warning(&dialog, QStringLiteral("Incomplete settings"), QStringLiteral("Enter a password and, for Child Device mode, a server address."));
-            return;
-        }
-        if (!encryptTransport.isChecked() && config_.encryptTransport
-            && QMessageBox::question(&dialog, QStringLiteral("Disable transport encryption?"),
-                   QStringLiteral("Clipboard and input data will travel unencrypted, authenticated by the "
-                                  "sync password. Only do this on a trusted network. Continue?"))
-                != QMessageBox::Yes)
-            return;
-        config_.mode = mode.currentIndex() == 0 ? AppConfig::Mode::Server : AppConfig::Mode::ChildDevice;
-        config_.host = host.text().trimmed();
-        config_.port = static_cast<quint16>(port.value());
-        config_.password = password.text();
-        config_.encryptTransport = encryptTransport.isChecked();
-        config_.paused = false;
-        config_.reverseMouseVerticalScroll = reverseScroll.isChecked();
-        config_.keyboardModifierMap.shift = modifierBoxes.at(0)->currentText();
-        config_.keyboardModifierMap.control = modifierBoxes.at(1)->currentText();
-        config_.keyboardModifierMap.alt = modifierBoxes.at(2)->currentText();
-        config_.keyboardModifierMap.meta = modifierBoxes.at(3)->currentText();
-        config_.save();
-        dialog.accept();
-        restartSync();
-        updateInputCoordinator(true);
-    });
-    dialog.exec();
+void AppController::applySettings(const AppConfig &nextConfig)
+{
+    config_ = nextConfig;
+    config_.save();
+    restartSync();
+    updateInputCoordinator(true);
+    syncMainWindow();
 }
 
 void AppController::restartSync()
 {
     try {
         transport_->start(config_);
+        transportActive_ = true;
         files_->cancelAll();
-        // The transport just restarted, so every peer — and every tunnel to one — is gone.
-        // configure() reconciles in place and would otherwise leave dead tunnels behind.
         portForward_->stop();
         portForward_->configure(config_.deviceId, config_.portForwardRules, knownDeviceIds());
-        pauseAction_->setText(QStringLiteral("Pause Sync"));
     } catch (const std::exception &error) {
+        transportActive_ = false;
         reportError(QStringLiteral("Could not start sync: %1").arg(QString::fromUtf8(error.what())));
     }
+    syncMainWindow();
 }
 
 void AppController::publishClipboard(QJsonObject message)
@@ -667,8 +690,8 @@ void AppController::addHistory(const QJsonObject &message)
     history_.prepend(entry);
     while (history_.size() > 10)
         history_.removeLast();
-    if (historyMenu_)
-        rebuildHistoryMenu();
+    if (window_)
+        window_->refreshHistory(history_);
 }
 
 QString AppController::historyTitle(const QJsonObject &message)
@@ -687,31 +710,6 @@ QString AppController::historyTitle(const QJsonObject &message)
     if (compact.size() > 42)
         compact = compact.left(42) + QStringLiteral("…");
     return QStringLiteral("%1  %2").arg(timestamp, compact.isEmpty() ? QStringLiteral("Text") : compact);
-}
-
-void AppController::rebuildHistoryMenu()
-{
-    historyMenu_->clear();
-    if (history_.isEmpty()) {
-        historyMenu_->addAction(QStringLiteral("No clipboard history yet"))->setEnabled(false);
-        return;
-    }
-    for (const QJsonObject &entry : std::as_const(history_)) {
-        QAction *action = historyMenu_->addAction(historyTitle(entry));
-        if (entry.value(QStringLiteral("kind")).toString() == QStringLiteral("image")) {
-            const QByteArray bytes = QByteArray::fromBase64(entry.value(QStringLiteral("image")).toObject()
-                    .value(QStringLiteral("dataBase64")).toString().toLatin1());
-            QImage thumbnail;
-            if (thumbnail.loadFromData(bytes, "PNG"))
-                action->setIcon(QIcon(QPixmap::fromImage(
-                    thumbnail.scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation))));
-        }
-        connect(action, &QAction::triggered, this, [this, entry] {
-            // Restore locally, then resend so peers pick it up too.
-            clipboard_->applyRemote(entry);
-            publishClipboard(entry);
-        });
-    }
 }
 
 void AppController::publishEncrypted(QJsonObject message, bool realtime, const QString &target)
@@ -823,32 +821,12 @@ void AppController::scheduleScreenChangeSync()
     screenChangeTimer_.start();
 }
 
-void AppController::showPortForward()
+void AppController::commitPortForwardRulesDirect(const QJsonArray &rules)
 {
-    QByteArray baseline = QJsonDocument(config_.portForwardRules).toJson(QJsonDocument::Compact);
-    QHash<QString, QString> peerNames;
-    for (auto it = devices_.cbegin(); it != devices_.cend(); ++it)
-        peerNames.insert(it.key(), deviceDisplayName(it.key()));
-    PortForwardDialog dialog(config_.portForwardRules, peerNames, config_.deviceId, window_);
-    connect(&dialog, &PortForwardDialog::rulesApplied, this, [this, &baseline](const QJsonArray &rules) {
-        commitPortForwardRules(rules, baseline);
-    });
-    if (dialog.exec() != QDialog::Accepted) return;
-    commitPortForwardRules(dialog.rules(), baseline);
-}
-
-bool AppController::commitPortForwardRules(const QJsonArray &rules, QByteArray &baseline)
-{
-    const QByteArray current = QJsonDocument(config_.portForwardRules).toJson(QJsonDocument::Compact);
-    if (current != baseline && QMessageBox::question(window_, QStringLiteral("Rules changed remotely"),
-        QStringLiteral("The server updated port-forward rules while this window was open. Apply your local draft over the newer rules?")) != QMessageBox::Yes)
-        return false;
     config_.portForwardRules = rules;
     config_.save();
     portForward_->configure(config_.deviceId, config_.portForwardRules, knownDeviceIds());
     publishPortForwards();
-    baseline = QJsonDocument(config_.portForwardRules).toJson(QJsonDocument::Compact);
-    return true;
 }
 
 void AppController::publishPortForwards()
@@ -890,20 +868,26 @@ void AppController::setLaunchAtLogin(bool enabled)
         throw std::runtime_error("failed to write autostart entry");
 }
 
-void AppController::sendFilesFromClipboard()
+QStringList AppController::peekClipboardFileNames() const
 {
     const QStringList paths = clipboard_->filePaths();
-    if (paths.isEmpty()) { QMessageBox::information(window_, QStringLiteral("Clipboard Sync"), QStringLiteral("Copy one or more files to the clipboard first.")); return; }
-    if (devices_.isEmpty()) { QMessageBox::information(window_, QStringLiteral("Clipboard Sync"), QStringLiteral("No online destination device is known.")); return; }
-    QStringList labels;
-    QHash<QString, QString> idByLabel;
-    for (auto it = devices_.cbegin(); it != devices_.cend(); ++it) {
-        QString label = QStringLiteral("%1 (%2)").arg(deviceDisplayName(it.key()), it.key().left(8));
-        labels.append(label); idByLabel.insert(label, it.key());
+    QStringList names;
+    for (const QString &path : paths) {
+        const QFileInfo fi(path);
+        if (fi.isFile())
+            names.append(fi.fileName());
     }
-    bool ok = false;
-    const QString label = QInputDialog::getItem(window_, QStringLiteral("Send Files"), QStringLiteral("Destination"), labels, 0, false, &ok);
-    if (ok) files_->sendFiles(paths, idByLabel.value(label), deviceDisplayName(idByLabel.value(label)));
+    return names;
+}
+
+void AppController::sendFilesToPeer(const QString &targetId, const QString &targetName)
+{
+    const QStringList paths = clipboard_->filePaths();
+    if (paths.isEmpty()) {
+        updateStatus(QStringLiteral("Copy one or more files to the clipboard first"));
+        return;
+    }
+    files_->sendFiles(paths, targetId, targetName);
 }
 
 void AppController::receiveEnvelope(const QString &payload)
@@ -997,6 +981,15 @@ void AppController::handleInputMessage(const QJsonObject &message)
                 accepted.insert(QStringLiteral("origin"), config_.deviceId);
                 accepted.insert(QStringLiteral("role"), QStringLiteral("server"));
                 publishEncrypted(accepted, true);
+            }
+            if (window_) {
+                QList<MainWindow::DeviceInfo> devs;
+                devs.append(MainWindow::DeviceInfo{config_.deviceId, QHostInfo::localHostName(), localLanAddress(),
+                    roleString(), true, config_.inputSharingEnabled});
+                for (auto it = devices_.cbegin(); it != devices_.cend(); ++it) {
+                    devs.append(MainWindow::DeviceInfo{it.key(), it->name, it->address, it->role, false, it->inputEnabled});
+                }
+                window_->refreshPortForwardRules(config_.portForwardRules, devs, true);
             }
         }
         return;
@@ -1180,7 +1173,7 @@ void AppController::handleLayoutWatch(const QJsonObject &message)
 
 void AppController::handleCursorMessage(const QJsonObject &message)
 {
-    if (!layoutDialog_ || !layoutDialog_->isVisible())
+    if (!window_ || !window_->isLayoutViewActive())
         return;
     const QJsonObject cursor = message.value(QStringLiteral("cursor")).toObject();
     const QString origin = message.value(QStringLiteral("origin")).toString();
@@ -1190,7 +1183,7 @@ void AppController::handleCursorMessage(const QJsonObject &message)
     if (nowMs - lastCursorReceivedAtMs_.value(key, 0) < CursorReceiveIntervalMs)
         return;
     lastCursorReceivedAtMs_.insert(key, nowMs);
-    layoutDialog_->updateRemoteCursor(origin, screenId,
+    window_->updateRemoteCursor(origin, screenId,
         cursor.value(QStringLiteral("normalizedX")).toDouble(),
         cursor.value(QStringLiteral("normalizedY")).toDouble());
 }
@@ -1210,6 +1203,7 @@ void AppController::updateInputCoordinator(bool sendHello)
     }
     if (controlDeviceMenu_)
         rebuildControlDeviceMenu();
+    syncMainWindow();
     if (sendHello)
         sendInputHello();
 }
@@ -1267,36 +1261,10 @@ void AppController::sendLayoutForget(const QString &deviceId)
     publishEncrypted(message, true);
 }
 
-void AppController::showScreenLayout()
-{
-    if (layoutStore_.merge(config_.deviceId, inputBackend_->screens())) {
-        updateInputCoordinator();
-        if (config_.mode == AppConfig::Mode::Server)
-            broadcastLayout();
-    }
-    if (!layoutDialog_) {
-        layoutDialog_ = new ScreenLayoutDialog(window_);
-        connect(layoutDialog_, &ScreenLayoutDialog::layoutChanged, this, &AppController::applyLocalLayoutChange);
-        connect(layoutDialog_, &ScreenLayoutDialog::forgetDeviceRequested, this, &AppController::forgetDevice);
-        connect(layoutDialog_, &QDialog::finished, this, [this] {
-            broadcastLayoutWatch(false);
-            updateCursorReporting();
-        });
-    }
-    // Show before refreshing: refreshLayoutDialog only populates a visible
-    // dialog, so the reverse order opened a permanently empty panel.
-    layoutDialog_->show();
-    refreshLayoutDialog();
-    layoutDialog_->raise();
-    layoutDialog_->activateWindow();
-    broadcastLayoutWatch(true);
-    updateCursorReporting();
-}
-
 void AppController::refreshLayoutDialog()
 {
-    if (layoutDialog_ && layoutDialog_->isVisible())
-        layoutDialog_->updateLayout(layoutStore_.snapshot(), config_.deviceId, deviceDisplayNames(),
+    if (window_)
+        window_->refreshLayout(layoutStore_.snapshot(), config_.deviceId, deviceDisplayNames(),
             onlineDeviceIds(), deviceEnabledMap());
 }
 
@@ -1347,7 +1315,7 @@ void AppController::broadcastLayoutWatch(bool enabled)
 
 void AppController::updateCursorReporting()
 {
-    const bool shouldReport = (layoutDialog_ && layoutDialog_->isVisible()) || !layoutWatchers_.isEmpty();
+    const bool shouldReport = (window_ && window_->isLayoutViewActive()) || !layoutWatchers_.isEmpty();
     if (shouldReport && !cursorReportTimer_.isActive()) {
         cursorReportTimer_.start();
         reportLocalCursor();
@@ -1375,8 +1343,8 @@ void AppController::reportLocalCursor()
         normalizedY = std::clamp((position.y() - rect.top()) / std::max(rect.height(), 1.0), 0.0, 1.0);
         break;
     }
-    if (layoutDialog_ && layoutDialog_->isVisible())
-        layoutDialog_->setLocalCursor(screenId, normalizedX, normalizedY);
+    if (window_ && window_->isLayoutViewActive())
+        window_->setLocalCursor(screenId, normalizedX, normalizedY);
     if (screenId.isEmpty() || peerCount_ == 0)
         return;
 
@@ -1398,12 +1366,19 @@ void AppController::reportLocalCursor()
     publishEncrypted(message, true);
 }
 
-void AppController::toggleInputSharing()
+void AppController::setInputSharingEnabled(bool enabled)
 {
-    config_.inputSharingEnabled = !config_.inputSharingEnabled;
+    if (config_.inputSharingEnabled == enabled)
+        return;
+    config_.inputSharingEnabled = enabled;
     config_.save();
     updateInputCoordinator(true);
     refreshLayoutDialog();
+}
+
+void AppController::toggleInputSharing()
+{
+    setInputSharingEnabled(!config_.inputSharingEnabled);
 }
 
 void AppController::setControlDevice(const QString &deviceId)
@@ -1533,7 +1508,8 @@ void AppController::reportError(const QString &details)
 
 void AppController::updateStatus(const QString &status)
 {
-    statusLabel_->setText(status);
+    lastStatusText_ = status;
     if (tray_)
         tray_->setToolTip(QStringLiteral("Clipboard Sync\n%1").arg(status));
+    syncMainWindow();
 }
