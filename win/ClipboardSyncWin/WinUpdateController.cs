@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Windows.Forms;
 using System.Xml.Linq;
 using NetSparkleUpdater;
 using NetSparkleUpdater.Enums;
@@ -10,6 +11,16 @@ using NetSparkleUpdater.SignatureVerifiers;
 using NetSparkleUpdater.UI.WinForms;
 
 namespace ClipboardSyncWin;
+
+internal sealed record UpdateHistoryEntry(
+    string Version,
+    DateTimeOffset? PublishedAt,
+    string Notes,
+    Uri? DownloadUri);
+
+internal sealed record UpdateHistoryLoadResult(
+    IReadOnlyList<UpdateHistoryEntry> Entries,
+    string? ErrorMessage);
 
 internal sealed class WinUpdateController : IDisposable
 {
@@ -28,11 +39,10 @@ internal sealed class WinUpdateController : IDisposable
 
     private readonly SparkleUpdater? updater;
     private readonly SynchronizationContext uiContext;
-    private UpdateHistoryForm? updateHistoryForm;
 
-    public WinUpdateController(Icon appIcon, Action closeApplication)
+    public WinUpdateController(Icon appIcon, Action closeApplication, SynchronizationContext? synchronizationContext = null)
     {
-        uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+        uiContext = synchronizationContext ?? SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
 
         if (!IsConfigured)
         {
@@ -133,48 +143,16 @@ internal sealed class WinUpdateController : IDisposable
         updater.CheckForUpdatesAtUserRequest(ignoreSkippedVersions: true);
     }
 
-    public void ShowUpdateHistory()
+    public async Task<UpdateHistoryLoadResult> FetchUpdateHistoryAsync()
     {
         if (updater is null)
         {
-            MessageBox.Show(
-                AppText.Text("updates.notConfigured"),
-                AppText.Text("app.name"),
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
-            return;
+            return new UpdateHistoryLoadResult([], AppText.Text("updates.notConfigured"));
         }
 
-        if (updateHistoryForm is { IsDisposed: false })
-        {
-            updateHistoryForm.Activate();
-            return;
-        }
-
-        var form = new UpdateHistoryForm();
-        updateHistoryForm = form;
-        form.FormClosed += (_, _) =>
-        {
-            if (ReferenceEquals(updateHistoryForm, form))
-            {
-                updateHistoryForm = null;
-            }
-        };
-        form.Show();
-        _ = LoadUpdateHistoryAsync(form);
-    }
-
-    public void Dispose()
-    {
-        updateHistoryForm?.Close();
-        updater?.Dispose();
-    }
-
-    private async Task LoadUpdateHistoryAsync(UpdateHistoryForm form)
-    {
         var failures = new List<string>();
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        var candidates = new[] { updater?.AppCastUrl, AppCastUrl }
+        var candidates = new[] { updater.AppCastUrl, AppCastUrl }
             .Concat(FallbackAppCastUrls)
             .Where(url => !string.IsNullOrWhiteSpace(url))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -187,14 +165,7 @@ internal sealed class WinUpdateController : IDisposable
                 var xml = await http.GetStringAsync(candidate).ConfigureAwait(false);
                 var entries = ParseUpdateHistory(xml);
                 FileLogWriter.WriteLine($"Loaded {entries.Count} update history entries from {candidate}");
-                uiContext.Post(_ =>
-                {
-                    if (!form.IsDisposed)
-                    {
-                        form.SetEntries(entries);
-                    }
-                }, null);
-                return;
+                return new UpdateHistoryLoadResult(entries, null);
             }
             catch (Exception ex)
             {
@@ -204,14 +175,12 @@ internal sealed class WinUpdateController : IDisposable
             }
         }
 
-        var message = string.Join(Environment.NewLine, failures);
-        uiContext.Post(_ =>
-        {
-            if (!form.IsDisposed)
-            {
-                form.SetLoadFailure(message);
-            }
-        }, null);
+        return new UpdateHistoryLoadResult([], string.Join(Environment.NewLine, failures));
+    }
+
+    public void Dispose()
+    {
+        updater?.Dispose();
     }
 
     internal static IReadOnlyList<UpdateHistoryEntry> ParseUpdateHistory(string xml)

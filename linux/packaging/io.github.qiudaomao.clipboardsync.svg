@@ -1,9 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="48" fill="#246b5a"/>
-  <rect x="58" y="50" width="140" height="166" rx="24" fill="#f7faf9"/>
-  <path d="M102 43h52c13 0 23 10 23 23v10H79V66c0-13 10-23 23-23z" fill="#163d35"/>
-  <path d="M91 137c0-27 22-49 49-49 15 0 29 7 38 18" fill="none" stroke="#246b5a" stroke-width="15" stroke-linecap="round"/>
-  <path d="m180 83 4 33-33-5z" fill="#246b5a"/>
-  <path d="M165 146c0 27-22 49-49 49-15 0-29-7-38-18" fill="none" stroke="#246b5a" stroke-width="15" stroke-linecap="round"/>
-  <path d="m76 200-4-33 33 5z" fill="#246b5a"/>
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="52%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#4338CA"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+  </defs>
+  <rect x="20" y="20" width="216" height="216" rx="50" fill="url(#bg)"/>
+  <rect x="22" y="22" width="212" height="212" rx="48" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  <!-- Back translucent clipboard -->
+  <rect x="58" y="64" width="96" height="118" rx="16" fill="#FFFFFF" fill-opacity="0.45"/>
+  <path d="M88 54 h36 a8 8 0 0 1 8 8 v12 h-52 v-12 a8 8 0 0 1 8 -8 z" fill="#FFFFFF" fill-opacity="0.58"/>
+  <!-- Front crisp white clipboard -->
+  <rect x="92" y="84" width="106" height="124" rx="18" fill="#FFFFFF"/>
+  <!-- Sculpted notch & clip -->
+  <rect x="115" y="70" width="60" height="28" rx="12" fill="#2563EB"/>
+  <path d="M126 75 h38 a7 7 0 0 1 7 7 v10 h-52 v-10 a7 7 0 0 1 7 -7 z" fill="#FFFFFF"/>
+  <circle cx="145" cy="72" r="8" fill="#FFFFFF"/>
+  <!-- Sync arrows -->
+  <g fill="none" stroke="url(#arrow)" stroke-width="11" stroke-linecap="round">
+    <path d="M120 140 A26 26 0 0 1 168 135"/>
+    <path d="M170 156 A26 26 0 0 1 122 161"/>
+  </g>
+  <path d="M177 148 L156 141 L172 124 Z" fill="#1D4ED8"/>
+  <path d="M113 148 L134 155 L118 172 Z" fill="#2563EB"/>
 </svg>

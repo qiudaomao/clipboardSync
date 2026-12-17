@@ -78,6 +78,7 @@ add_executable(clipboard-sync
     src/WaylandInputBackend.h
     src/X11InputBackend.cpp
     src/X11InputBackend.h
+    resources.qrc
     ${WAYLAND_PROTOCOL_SOURCES}
 )
 target_include_directories(clipboard-sync PRIVATE ${WAYLAND_PROTOCOL_GEN_DIR})
@@ -102,7 +103,12 @@ install(FILES packaging/io.github.qiudaomao.clipboardsync.desktop
 install(FILES packaging/io.github.qiudaomao.clipboardsync.metainfo.xml
     DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(FILES packaging/io.github.qiudaomao.clipboardsync.svg
+              packaging/io.github.qiudaomao.clipboardsync-tray.svg
     DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES packaging/icons/io.github.qiudaomao.clipboardsync.png
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps)
+install(FILES packaging/icons/io.github.qiudaomao.clipboardsync-tray.png
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/64x64/apps)
 
 enable_testing()
 add_executable(protocol-tests tests/CryptoBoxTests.cpp src/CryptoBox.cpp src/CryptoBox.h)

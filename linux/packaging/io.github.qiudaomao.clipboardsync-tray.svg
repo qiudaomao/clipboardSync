@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 36 36">
+  <defs>
+    <linearGradient id="backGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#59D6FF"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="frontGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#4338CA"/>
+    </linearGradient>
+  </defs>
+  <!-- Sky-cyan back clipboard -->
+  <rect x="2.5" y="3.8" width="19.5" height="24.0" rx="4.5" fill="url(#backGrad)"/>
+  <rect x="8.2" y="1.6" width="8.2" height="4.2" rx="2.0" fill="#8CE6FF"/>
+  <!-- Cobalt-indigo front clipboard -->
+  <rect x="12.8" y="9.2" width="20.6" height="24.6" rx="4.6" fill="url(#frontGrad)"/>
+  <rect x="13.3" y="9.7" width="19.6" height="23.6" rx="4.1" fill="none" stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="1"/>
+  <!-- Crisp white clip cap -->
+  <rect x="18.2" y="6.9" width="9.8" height="4.9" rx="2.2" fill="#FFFFFF" stroke="#2563EB" stroke-width="1"/>
+  <!-- Pure-white circular sync arrows -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="2.35" stroke-linecap="round">
+    <path d="M18.06 20.36 A5.3 5.3 0 0 1 27.69 19.35"/>
+    <path d="M28.14 23.64 A5.3 5.3 0 0 1 18.51 24.65"/>
+  </g>
+  <path d="M29.28 22.10 L24.82 20.33 L29.49 17.63 Z" fill="#FFFFFF"/>
+  <path d="M16.92 21.90 L21.38 23.67 L16.71 26.37 Z" fill="#FFFFFF"/>
+</svg>

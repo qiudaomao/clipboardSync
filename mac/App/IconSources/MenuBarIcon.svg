@@ -1,15 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="54" height="54" viewBox="0 0 54 54">
-  <!-- Menu bar template glyph mirroring the app icon: a clipboard with sync arrows.
-       Source of truth for Assets.xcassets/MenuBarIcon.imageset. Render the PNGs with
-       script/render-menubar-icon.swift (ImageMagick's built-in SVG renderer drops strokes). -->
-  <rect x="10.5" y="8.5" width="33" height="40" rx="6.5" fill="none" stroke="#000" stroke-width="4"/>
-  <rect x="19.5" y="3.5" width="15" height="10" rx="3.5" fill="#000"/>
-  <g fill="none" stroke="#000" stroke-width="3.5" stroke-linecap="round">
-    <path d="M20.03 29.89 A7.0 7.0 0 0 1 31.95 25.55"/>
-    <path d="M33.97 31.11 A7.0 7.0 0 0 1 22.05 35.45"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <!-- macOS menu bar monochrome template glyph: dual overlapping clipboards with sync arrows,
+       matching App Icon B and Tray B3. Render PNGs with:
+       swift script/render-menubar-icon.swift mac/App/Assets.xcassets/MenuBarIcon.imageset -->
+  <path d="M9.2 24.5 H8.1 A3.6 3.6 0 0 1 4.5 20.9 V8.0 A3.6 3.6 0 0 1 8.1 4.4 H21.8"
+        fill="none" stroke="#000" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M17.0 10.6 H16.0 A3.8 3.8 0 0 0 12.2 14.4 V28.2 A3.8 3.8 0 0 0 16.0 32.0 H27.6 A3.8 3.8 0 0 0 31.4 28.2 V14.4 A3.8 3.8 0 0 0 27.6 10.6 H26.6"
+        fill="none" stroke="#000" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="17.6" y="8.2" width="8.4" height="4.8" rx="2.1" fill="none" stroke="#000" stroke-width="2.2"/>
+  <g fill="none" stroke="#000" stroke-width="2.1" stroke-linecap="round">
+    <path d="M17.38 20.73 A4.6 4.6 0 0 1 25.70 19.56"/>
+    <path d="M26.22 23.27 A4.6 4.6 0 0 1 17.90 24.44"/>
   </g>
   <g fill="#000">
-    <path d="M36.05 29.65 L29.05 27.46 L33.86 22.65 Z"/>
-    <path d="M17.95 31.35 L24.95 33.54 L20.14 38.35 Z"/>
+    <path d="M27.03 21.68 L23.41 20.30 L27.14 17.97 Z"/>
+    <path d="M16.57 22.32 L20.19 23.70 L16.46 26.03 Z"/>
   </g>
 </svg>

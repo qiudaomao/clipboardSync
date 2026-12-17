@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/icons">
+    <file alias="app-icon.png">packaging/icons/io.github.qiudaomao.clipboardsync.png</file>
+    <file alias="tray-icon.png">packaging/icons/io.github.qiudaomao.clipboardsync-tray.png</file>
+  </qresource>
+</RCC>

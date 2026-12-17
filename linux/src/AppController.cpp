@@ -234,9 +234,12 @@ void AppController::start()
 
 void AppController::buildUi()
 {
-    const QIcon appIcon = QIcon::fromTheme(
-        QStringLiteral("io.github.qiudaomao.clipboardsync"),
-        QIcon::fromTheme(QStringLiteral("edit-paste")));
+    QIcon appIcon(QStringLiteral(":/icons/app-icon.png"));
+    if (appIcon.isNull()) {
+        appIcon = QIcon::fromTheme(
+            QStringLiteral("io.github.qiudaomao.clipboardsync"),
+            QIcon::fromTheme(QStringLiteral("edit-paste")));
+    }
     QApplication::setWindowIcon(appIcon);
     window_ = new QMainWindow;
     window_->setWindowTitle(QStringLiteral("Clipboard Sync"));
@@ -345,7 +348,10 @@ void AppController::buildUi()
     });
     menu->addSeparator();
     menu->addAction(QStringLiteral("Quit"), qApp, &QCoreApplication::quit);
-    tray_ = new QSystemTrayIcon(appIcon, this);
+    QIcon trayIcon(QStringLiteral(":/icons/tray-icon.png"));
+    if (trayIcon.isNull())
+        trayIcon = appIcon;
+    tray_ = new QSystemTrayIcon(trayIcon, this);
     tray_->setToolTip(QStringLiteral("Clipboard Sync"));
     tray_->setContextMenu(menu);
     connect(tray_, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
