@@ -1258,11 +1258,17 @@ void MainWindow::refreshState(const UiState &state)
     ovInputStatus_->setText(state_.inputStatusText);
 
     ovControlDeviceBox_->clear();
-    QString selectedTitle = QStringLiteral("Unknown Device");
+    QString selectedTitle;
     for (const auto &d : state_.devices) {
-        if (d.id == state_.effectiveControlDeviceId)
-            selectedTitle = d.titleWithStatus();
+        if (d.id == state_.effectiveControlDeviceId) {
+            selectedTitle = d.isLocal
+                ? QStringLiteral("%1 (this device)").arg(d.baseTitle())
+                : d.baseTitle();
+            break;
+        }
     }
+    if (selectedTitle.isEmpty())
+        selectedTitle = QStringLiteral("Offline Device");
     ovControlDeviceBox_->addItem(
         QStringLiteral("Auto (mouse; current: %1)").arg(selectedTitle),
         QStringLiteral("__auto__"));
@@ -1315,8 +1321,10 @@ void MainWindow::refreshState(const UiState &state)
 
 void MainWindow::refreshClipboardFiles(const QStringList &fileNames)
 {
+    if (state_.clipboardFileNames == fileNames)
+        return;
     state_.clipboardFileNames = fileNames;
-    refreshOverviewDevicesAndFiles();
+    refreshOverviewFiles();
 }
 
 void MainWindow::refreshOverviewDevicesAndFiles()
@@ -1350,7 +1358,11 @@ void MainWindow::refreshOverviewDevicesAndFiles()
         ovDevicesLayout_->addWidget(row);
     }
     ovDevicesEmpty_->setVisible(state_.devices.size() <= 1);
+    refreshOverviewFiles();
+}
 
+void MainWindow::refreshOverviewFiles()
+{
     // Clipboard file transfer buttons
     clearLayout(ovFileButtonsLayout_);
     if (state_.clipboardFileNames.isEmpty()) {
@@ -1391,7 +1403,8 @@ void MainWindow::refreshOverviewDevicesAndFiles()
 
 void MainWindow::refreshSidebar()
 {
-    const bool dark = palette().color(QPalette::Window).lightness() < 128;
+    const bool dark = appliedDarkTheme_.value_or(
+        QApplication::palette().color(QPalette::Window).lightness() < 128);
     sidebarModeLabel_->setText(state_.config.mode == AppConfig::Mode::Server
         ? QStringLiteral("Server")
         : QStringLiteral("Child Device"));
@@ -1886,13 +1899,19 @@ void MainWindow::hideEvent(QHideEvent *event)
 void MainWindow::changeEvent(QEvent *event)
 {
     QMainWindow::changeEvent(event);
-    if (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::PaletteChange)
+    if (!applyingTheme_
+        && (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::PaletteChange)) {
         applyThemeStylesheet();
+    }
 }
 
 void MainWindow::applyThemeStylesheet()
 {
-    const bool dark = palette().color(QPalette::Window).lightness() < 128;
+    const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+    if (appliedDarkTheme_.has_value() && *appliedDarkTheme_ == dark)
+        return;
+    appliedDarkTheme_ = dark;
+    applyingTheme_ = true;
     for (auto *btn : std::as_const(navButtons_))
         btn->setDarkMode(dark);
 
@@ -1947,5 +1966,6 @@ void MainWindow::applyThemeStylesheet()
      .arg(accentHover, accentSoft, success, successSoft, warning, warningSoft, danger, dangerSoft, badgeBg);
 
     setStyleSheet(qss);
+    applyingTheme_ = false;
     refreshSidebar();
 }

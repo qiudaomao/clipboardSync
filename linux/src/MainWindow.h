@@ -163,6 +163,7 @@ private:
     void updateLayoutActiveState();
     void refreshSidebar();
     void refreshOverviewDevicesAndFiles();
+    void refreshOverviewFiles();
     void rebuildHistoryCards();
     void rebuildPortForwardRows(const QJsonArray &rules, const QList<DeviceInfo> &devices);
     void addPortForwardRow(const QJsonObject &rule);
@@ -175,6 +176,8 @@ private:
     bool hideToTray_ = true;
     bool allowQuit_ = false;
     bool updatingUi_ = false;
+    bool applyingTheme_ = false;
+    std::optional<bool> appliedDarkTheme_;
     bool layoutViewActive_ = false;
     Section activeSection_ = Section::Overview;
     UiState state_;

@@ -299,7 +299,6 @@ void AppController::buildUi()
     connect(window_, &MainWindow::clipboardFilesPollRequested, this, [this] {
         if (window_)
             window_->refreshClipboardFiles(peekClipboardFileNames());
-        rebuildSendFilesMenu();
     });
 
     // Minimal system tray menu matching Windows:
@@ -328,6 +327,7 @@ void AppController::buildUi()
 
     menu->addSeparator();
     sendFilesMenu_ = menu->addMenu(QStringLiteral("Send Files from Clipboard"));
+    connect(menu, &QMenu::aboutToShow, this, &AppController::rebuildSendFilesMenu);
     rebuildSendFilesMenu();
 
     menu->addSeparator();
@@ -1454,7 +1454,7 @@ QString AppController::deviceDisplayName(const QString &deviceId) const
         return QHostInfo::localHostName();
     const PeerDevice device = devices_.value(deviceId);
     if (device.name.isEmpty())
-        return deviceId.left(8);
+        return QStringLiteral("Offline Device");
     return device.address.isEmpty() ? device.name
                                     : QStringLiteral("%1 (%2)").arg(device.name, device.address);
 }
